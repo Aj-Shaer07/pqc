@@ -66,11 +66,14 @@ cd pqc
 python3 -m venv venv
 source venv/bin/activate
 
-# Install vendored Falcon package
+# Install vendored Falcon package (also installs numpy, pycryptodome, beartype)
 pip install -e falcon_py
 
-# Install pqc-drone-swarm package
-pip install -e pqc-drone-swarm
+# Install pqc-drone-swarm package (with networking / MQTT dependencies)
+pip install -e "./pqc-drone-swarm[networking]"
+
+# Optional: install matplotlib if generating comparison plots locally via plot_comparison.py
+pip install matplotlib
 ```
 
 ### 3. Run Automated Tests
