@@ -97,6 +97,7 @@ paper/result/*.png
 # =================================================================
 capstone.tex
 capstone*.tex
+main.tex
 paper/capstone*.tex
 *.aux
 *.bbl
