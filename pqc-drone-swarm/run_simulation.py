@@ -338,8 +338,10 @@ def run_adversary_battery(trials_per_vector: int = 10) -> List[Dict[str, Any]]:
         else:
             # Corrupted in-transit signature: Commander + bit-flipped Tactical
             full_cmd, _ = gs_ms.create_multi_sig_command({"action": f"PATROL_{trial}", "trial_id": trial}, mesh_key_v7, operator_ids=["OP_COMMANDER", "OP_TACTICAL"])
-            corr_sig = full_cmd.gs_signatures[1][1][:-4] + "5555"
-            attack_cmd = full_cmd.with_operator_signatures([full_cmd.gs_signatures[0], ("OP_TACTICAL", corr_sig)])
+            corr_sig_bytes = bytearray(bytes.fromhex(full_cmd.gs_signatures[1][1]))
+            corr_sig_bytes[10] ^= 0xFF
+            corr_sig_bytes[50] ^= 0xFF
+            attack_cmd = full_cmd.with_operator_signatures([full_cmd.gs_signatures[0], ("OP_TACTICAL", corr_sig_bytes.hex())])
 
         is_valid_ms, _ = d_ms.verify_gs_command(attack_cmd)
         if not is_valid_ms:

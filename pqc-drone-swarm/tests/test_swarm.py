@@ -666,11 +666,13 @@ class TestPQCDroneSwarm(unittest.TestCase):
         drone = DroneNode("DRONE_CORRUPT", shares[0], threshold=2, trust_registry=registry, mesh_key=mesh_key)
 
         full_cmd, _ = gs.create_multi_sig_command({"action": "STRIKE"}, mission_key, operator_ids=["OP_COMMANDER", "OP_SAFETY"])
-        # Corrupt the second signature bytes
-        corrupted_sig_hex = full_cmd.gs_signatures[1][1][:-4] + "ffff"
+        # Corrupt the second signature bytes (bit flips across active polynomial / nonce)
+        corrupted_sig_bytes = bytearray(bytes.fromhex(full_cmd.gs_signatures[1][1]))
+        corrupted_sig_bytes[10] ^= 0xFF
+        corrupted_sig_bytes[50] ^= 0xFF
         tampered_cmd = full_cmd.with_operator_signatures([
             full_cmd.gs_signatures[0],
-            ("OP_SAFETY", corrupted_sig_hex),
+            ("OP_SAFETY", corrupted_sig_bytes.hex()),
         ])
 
         ok, _ = drone.verify_gs_command(tampered_cmd)

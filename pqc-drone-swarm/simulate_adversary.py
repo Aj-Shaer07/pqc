@@ -698,10 +698,12 @@ def run_multi_sig(broker_host: str, broker_port: int, duration_sec: int = 15):
         operator_ids=["OP_COMMANDER", "OP_SAFETY"],
         command_id="cmd-multisig-corrupted",
     )
-    corrupted_sig = base_corr.gs_signatures[1][1][:-4] + "ffff"
+    corrupted_sig_bytes = bytearray(bytes.fromhex(base_corr.gs_signatures[1][1]))
+    corrupted_sig_bytes[10] ^= 0xFF
+    corrupted_sig_bytes[50] ^= 0xFF
     corr_cmd = base_corr.with_operator_signatures([
         base_corr.gs_signatures[0],
-        ("OP_SAFETY", corrupted_sig),
+        ("OP_SAFETY", corrupted_sig_bytes.hex()),
     ])
     transport.publish(TOPIC_COMMANDS, corr_cmd.to_dict())
     time.sleep(2.5)
@@ -929,10 +931,12 @@ def run_standalone_demo():
         operator_ids=["OP_COMMANDER", "OP_SAFETY"],
         command_id="cmd-test-full",
     )
-    corr_sig = full_cmd.gs_signatures[1][1][:-4] + "0000"
+    corr_sig_bytes = bytearray(bytes.fromhex(full_cmd.gs_signatures[1][1]))
+    corr_sig_bytes[10] ^= 0xFF
+    corr_sig_bytes[50] ^= 0xFF
     corr_cmd = full_cmd.with_operator_signatures([
         full_cmd.gs_signatures[0],
-        ("OP_SAFETY", corr_sig),
+        ("OP_SAFETY", corr_sig_bytes.hex()),
     ])
     assert not test_drone.verify_gs_command(corr_cmd)[0], "Drone accepted corrupted multi-sig signature!"
     logger.info("  ✅ Corrupted in-transit signature rejected: Falcon-512 verification failed.")

@@ -3,7 +3,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Dict, Any, Optional, Tuple, List
+from typing import Dict, Any, Optional, Tuple, List, Sequence
 
 
 @dataclass(frozen=True)
@@ -78,10 +78,15 @@ class CommandMessage:
             gs_signatures=self.gs_signatures,
         )
 
-    def with_operator_signatures(self, signatures: List[Tuple[str, bytes]]) -> "CommandMessage":
-        """Attach multiple operator signatures to the command message."""
-        sigs_tuple = tuple((op_id, sig_bytes.hex()) for op_id, sig_bytes in signatures)
-        primary_sig = signatures[0][1].hex() if signatures else self.gs_signature_hex
+    def with_operator_signatures(self, signatures: Sequence[Tuple[str, Any]]) -> "CommandMessage":
+        """Attach multiple operator signatures to the command message (accepts bytes or hex string)."""
+        def _to_hex(val: Any) -> str:
+            if isinstance(val, (bytes, bytearray)):
+                return val.hex()
+            return str(val)
+
+        sigs_tuple = tuple((op_id, _to_hex(sig)) for op_id, sig in signatures)
+        primary_sig = _to_hex(signatures[0][1]) if signatures else self.gs_signature_hex
         return CommandMessage(
             command_id=self.command_id,
             timestamp=self.timestamp,
