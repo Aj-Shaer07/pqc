@@ -92,6 +92,8 @@ paper/result/*.png
 *.bak
 *.pre_group_bak
 workstation_test/
+benchmark_results_laptop_full.csv
+benchmark_results_laptop_full.json
 
 # =================================================================
 # LaTeX Paper & Evaluation Files
