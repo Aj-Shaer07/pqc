@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import sys
 import time
 from typing import Dict, Any, List, Optional, Tuple
@@ -1085,23 +1086,28 @@ def run_churn(
     transport.connect()
     time.sleep(2.0)
 
-    # Trigger GS to broadcast registry or announce replacement drone
+    # Announce a fresh replacement drone and wait for GS to finish bootstrapping & broadcast peer_registry
     gs = GroundStationNode()
-    transport.publish(TOPIC_REGISTRY, {"gs_public_key_hex": gs.public_key.hex()})
-
     rep_signer = FalconSigner(512)
     _, rep_pk = rep_signer.keygen()
-    rep_id = "DRONE_REPLACEMENT_99"
+    rep_id = f"DRONE_REP_{secrets.token_hex(2)}"
     logger.info(f"🆕 [PHASE 1: DYNAMIC ONBOARDING] Announcing replacement node {rep_id} to {TOPIC_REGISTRY}...")
-    transport.publish(TOPIC_REGISTRY, {"drone_id": rep_id, "public_key_hex": rep_pk.hex()})
-    time.sleep(2.5)
+    for _ in range(5):
+        transport.publish(TOPIC_REGISTRY, {"drone_id": rep_id, "public_key_hex": rep_pk.hex()})
+        time.sleep(1.5)
+        if rep_id in assigned_shares_seen and len(discovered_peers) >= 2:
+            break
 
     if rep_id in assigned_shares_seen:
         logger.info(f"   ✅ Ground Station dynamically issued share x={assigned_shares_seen[rep_id][0]} to {rep_id} (Zero key-reset!)")
     else:
-        logger.info("   ℹ️ Note: Dynamic replacement share only issues when GS benchmark/share table is initialized.")
+        logger.info("   ℹ️ Note: Dynamic replacement share only issues after GS initializes swarm shares.")
 
-    peers_list = sorted(p for p in discovered_peers if p != rep_id)
+    # Publish CHURN_EVALUATOR GS key AFTER GS broadcast_registry finishes so it is not overwritten
+    transport.publish(TOPIC_REGISTRY, {"gs_public_key_hex": gs.public_key.hex()})
+    time.sleep(1.5)
+
+    peers_list = sorted(p for p in discovered_peers if not p.startswith("DRONE_REP_"))
     victim = peers_list[0] if (target_drone == "all" and peers_list) else (target_drone if target_drone != "all" else "DRONE_1")
 
     logger.info(f"\n🚫 [PHASE 2: SIGNED NODE REVOCATION] Revoking captured node {victim}...")
@@ -1120,8 +1126,10 @@ def run_churn(
     time.sleep(2.0)
 
     if collapse_quorum and len(peers_list) > 1:
-        logger.info("\n🚨 [PHASE 3: QUORUM COLLAPSE ATTRITION] Revoking remaining peers below ka/ks...")
-        for extra_peer in peers_list[1:]:
+        logger.info("\n🚨 [PHASE 3: QUORUM COLLAPSE ATTRITION] Revoking remaining peers + replacement below ka/ks...")
+        # Revoke replacement + enough peers so surviving count drops below ka=3 / ks=3
+        to_revoke = [p for p in sorted(discovered_peers) if p != victim]
+        for extra_peer in to_revoke[:-1]:
             n_extra, _ = gs.create_revocation_notice(extra_peer, reason="BATTLE_ATTRITION")
             transport.publish(TOPIC_REGISTRY, {"revocation_notice": n_extra.to_dict()})
             time.sleep(0.3)
