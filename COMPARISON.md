@@ -76,9 +76,9 @@
 | **Dual-Threshold Strict** | 100.0% / 100.0% / 100.0% | 96.0% / 100.0% / **99.2%** | 74.0% / 68.0% / **68.6%** | 16.0% / 22.0% / **15.4%** | 6.0% / 6.0% / **2.6%** |
 | **Legacy Baseline** | 100.0% / 100.0% / 100.0% | 100.0% / 100.0% / **99.8%** | 94.0% / 94.0% / **89.0%** | 22.0% / 46.0% / **38.6%** | 0.0% / 6.0% / **3.6%** |
 
-### 3.4 Table 2 Hardware & RAM Tier Scaling (`128 MB`, `256 MB`, `512 MB`)
+### 3.4 Table 2 Analytical Hardware & RAM Tier Scaling (`128 MB`, `256 MB`, `512 MB`)
 
-*(Values shown as `Laptop 10 / Xeon 10 / Xeon 100`)*
+*(Analytical CPU-quota scaling projections from base runs, shown as `Laptop 10 / Xeon 10 / Xeon 100`; see Section 5.5 for live enforced Docker cgroup measurements.)*
 
 | Swarm Config | Hardware Tier | RAM Limit | CPU Quota | Peak RAM RSS | Verify (ms) | Reconstruct (ms) | Consensus (ms) |
 |---|---|---:|---:|---:|---|---|---|
@@ -191,6 +191,19 @@ Raw consensus appears lower on Xeon 10 (`826.05` vs `876.65 ms`) because Xeon 10
 | **Mean Falcon-512 Verify** | 24.098 ms | 24.112 ms | +0.014 ms |
 | **Mean Shamir Reconstruct** | 1.541 ms | 1.543 ms | +0.001 ms |
 | **Head-to-Head Wins** | 44 / 90 | **46 / 90** | — |
+
+### 5.5 Live Enforced Docker Cgroup Tier Validation (`n = 50, ka = 35, ks = 20, 0% Loss, 10 Rounds on Xeon`)
+
+Measured with real Linux cgroup `--memory` and `--cpus` limits enforced across `50` live drone containers (using per-round `95% CI` aggregation):
+
+| Hardware Tier | Container Limits | Success | Consensus Mean ± Std | Round-Level 95% CI | Verify (ms) | Reconstruct (ms) | Decrypt (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **Ultra-Constrained (Pi Zero)** | `128 MB` / `0.25 CPU` | 100.0% (10/10) | **2,843.86 ± 40.96 ms** | `[2,818.47, 2,869.25] ms` | 34.95 | 5.26 | 0.19 |
+| **Standard Drone (Pi 4)** | `256 MB` / `0.50 CPU` | 100.0% (10/10) | **1,779.64 ± 31.05 ms** | `[1,760.40, 1,798.88] ms` | 33.25 | 3.51 | 0.06 |
+| **High-Cap Leader (Jetson)** | `512 MB` / `1.00 CPU` | 100.0% (10/10) | **1,593.18 ± 18.12 ms** | `[1,581.95, 1,604.41] ms` | 34.11 | 1.82 | 0.05 |
+
+- **100% survivability under severe resource constraints:** Even at `128 MB RAM / 0.25 CPU` across `50` simultaneous containers, all `10/10` rounds succeeded without OOM failures.
+- **CPU throttling vs MQTT broker bottleneck:** Increasing from `0.25 -> 0.50 CPU` cuts consensus latency by **-37.4%** (`2,843.86 -> 1,779.64 ms`), whereas `0.50 -> 1.00 CPU` yields a smaller **-10.5%** gain (`1,779.64 -> 1,593.18 ms`), showing that above `0.50` CPU per drone the shared Mosquitto broker queue (`O(n^2)` fan-out across 50 containers on 36 host threads) dominates over individual container CPU throttling.
 
 ---
 
