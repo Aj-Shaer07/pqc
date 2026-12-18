@@ -76,25 +76,27 @@
 | **Dual-Threshold Strict** | 100.0% / 100.0% / 100.0% | 96.0% / 100.0% / **99.2%** | 74.0% / 68.0% / **68.6%** | 16.0% / 22.0% / **15.4%** | 6.0% / 6.0% / **2.6%** |
 | **Legacy Baseline** | 100.0% / 100.0% / 100.0% | 100.0% / 100.0% / **99.8%** | 94.0% / 94.0% / **89.0%** | 22.0% / 46.0% / **38.6%** | 0.0% / 6.0% / **3.6%** |
 
-### 3.4 Table 2 Hardware Sensitivity
+### 3.4 Table 2 Hardware & RAM Tier Scaling (`128 MB`, `256 MB`, `512 MB`)
 
-| Swarm Config | Hardware Tier | Laptop 10 (ms) | Xeon 10 (ms) | Xeon 100 (ms) |
-|---|---|---:|---:|---:|
-| `n = 10 (ka=07, ks=04)` | Ultra-Constrained (Pi Zero) | 234.75 | 251.67 | 242.84 |
-| | Standard Drone (Pi 4) | 117.37 | 125.83 | 121.42 |
-| | High-Cap Leader (Jetson) | 58.69 | 62.92 | 60.71 |
-| `n = 20 (ka=14, ks=08)` | Ultra-Constrained (Pi Zero) | 338.79 | 358.78 | 351.05 |
-| | Standard Drone (Pi 4) | 169.40 | 179.39 | 175.53 |
-| | High-Cap Leader (Jetson) | 84.70 | 89.69 | 87.76 |
-| `n = 30 (ka=21, ks=12)` | Ultra-Constrained (Pi Zero) | 435.59 | 473.77 | 458.11 |
-| | Standard Drone (Pi 4) | 217.79 | 236.88 | 229.06 |
-| | High-Cap Leader (Jetson) | 108.90 | 118.44 | 114.53 |
-| `n = 40 (ka=28, ks=16)` | Ultra-Constrained (Pi Zero) | 543.27 | 577.61 | 564.20 |
-| | Standard Drone (Pi 4) | 271.63 | 288.80 | 282.10 |
-| | High-Cap Leader (Jetson) | 135.82 | 144.40 | 141.05 |
-| `n = 50 (ka=35, ks=20)` | Ultra-Constrained (Pi Zero) | 634.13 | 695.42 | 673.23 |
-| | Standard Drone (Pi 4) | 317.07 | 347.71 | 336.61 |
-| | High-Cap Leader (Jetson) | 158.53 | 173.86 | 168.31 |
+*(Values shown as `Laptop 10 / Xeon 10 / Xeon 100`)*
+
+| Swarm Config | Hardware Tier | RAM Limit | CPU Quota | Peak RAM RSS | Verify (ms) | Reconstruct (ms) | Consensus (ms) |
+|---|---|---:|---:|---:|---|---|---|
+| `n = 10 (ka=07, ks=04)` | Ultra-Constrained (Pi Zero) | 128 MB | 0.25 core | 44.9 MB | 9.512 / 10.254 / 9.925 | 0.057 / 0.067 / 0.057 | 234.75 / 251.67 / 242.84 |
+| | Standard Drone (Pi 4) | 256 MB | 0.50 core | 54.6 MB | 4.756 / 5.127 / 4.962 | 0.029 / 0.033 / 0.028 | 117.37 / 125.83 / 121.42 |
+| | High-Cap Leader (Jetson) | 512 MB | 1.00 core | 61.2 MB | 2.378 / 2.563 / 2.481 | 0.014 / 0.017 / 0.014 | 58.69 / 62.92 / 60.71 |
+| `n = 20 (ka=14, ks=08)` | Ultra-Constrained (Pi Zero) | 128 MB | 0.25 core | 47.7 MB | 9.469 / 10.383 / 10.180 | 0.180 / 0.224 / 0.198 | 338.79 / 358.78 / 351.05 |
+| | Standard Drone (Pi 4) | 256 MB | 0.50 core | 57.4 MB | 4.735 / 5.191 / 5.090 | 0.090 / 0.112 / 0.099 | 169.40 / 179.39 / 175.53 |
+| | High-Cap Leader (Jetson) | 512 MB | 1.00 core | 64.0 MB | 2.367 / 2.596 / 2.545 | 0.045 / 0.056 / 0.050 | 84.70 / 89.69 / 87.76 |
+| `n = 30 (ka=21, ks=12)` | Ultra-Constrained (Pi Zero) | 128 MB | 0.25 core | 50.5 MB | 9.267 / 10.376 / 10.066 | 0.411 / 0.491 / 0.445 | 435.59 / 473.77 / 458.11 |
+| | Standard Drone (Pi 4) | 256 MB | 0.50 core | 60.2 MB | 4.633 / 5.188 / 5.033 | 0.205 / 0.246 / 0.223 | 217.79 / 236.88 / 229.06 |
+| | High-Cap Leader (Jetson) | 512 MB | 1.00 core | 66.8 MB | 2.317 / 2.594 / 2.517 | 0.103 / 0.123 / 0.111 | 108.90 / 118.44 / 114.53 |
+| `n = 40 (ka=28, ks=16)` | Ultra-Constrained (Pi Zero) | 128 MB | 0.25 core | 53.3 MB | 9.203 / 10.171 / 9.912 | 0.777 / 0.883 / 0.803 | 543.27 / 577.61 / 564.20 |
+| | Standard Drone (Pi 4) | 256 MB | 0.50 core | 63.0 MB | 4.601 / 5.085 / 4.956 | 0.389 / 0.441 / 0.402 | 271.63 / 288.80 / 282.10 |
+| | High-Cap Leader (Jetson) | 512 MB | 1.00 core | 69.6 MB | 2.301 / 2.543 / 2.478 | 0.194 / 0.221 / 0.201 | 135.82 / 144.40 / 141.05 |
+| `n = 50 (ka=35, ks=20)` | Ultra-Constrained (Pi Zero) | 128 MB | 0.25 core | 56.1 MB | 10.096 / 10.183 / 9.958 | 1.123 / 1.441 / 1.278 | 634.13 / 695.42 / 673.23 |
+| | Standard Drone (Pi 4) | 256 MB | 0.50 core | 65.8 MB | 5.048 / 5.091 / 4.979 | 0.561 / 0.721 / 0.639 | 317.07 / 347.71 / 336.61 |
+| | High-Cap Leader (Jetson) | 512 MB | 1.00 core | 72.4 MB | 2.524 / 2.546 / 2.490 | 0.281 / 0.360 / 0.319 | 158.53 / 173.86 / 168.31 |
 
 ---
 
