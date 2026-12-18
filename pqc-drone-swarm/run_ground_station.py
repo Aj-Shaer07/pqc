@@ -89,7 +89,9 @@ def main():
     )
 
     registered_drones: Dict[str, str] = {}
+    revoked_drones = set()
     assigned_shares: Dict[str, Any] = {}
+    shares_initialized = False
     acknowledged_drones = set()
 
     # Per-command tracking for benchmark mode
@@ -113,6 +115,11 @@ def main():
             reason = data.get("reason")
             logger.warning(f"[GS] 🚨 SECURITY ALERT from {drone_id}: {alert_type} ({reason})")
             return
+        if data.get("event") == "FAILSAFE_ALERT":
+            alert_type = data.get("alert_type")
+            reason = data.get("reason")
+            logger.critical(f"[GS] 🚨 FAILSAFE_ALERT from {drone_id}: {alert_type} ({reason})")
+            return
 
         cid = data.get("command_id")
         status = data.get("status")
@@ -129,13 +136,33 @@ def main():
             round_acks[drone_id] = metrics
 
     def on_registry(topic: str, data: Dict[str, Any]):
+        if "revocation_notice" in data:
+            rev_id = data["revocation_notice"].get("drone_id")
+            if rev_id:
+                revoked_drones.add(rev_id)
+                registered_drones.pop(rev_id, None)
+                logger.warning(f"[GS] 🚫 Tracked revocation of {rev_id}")
+            return
+
         drone_id = data.get("drone_id")
         pk_hex = data.get("public_key_hex")
         if drone_id and pk_hex:
+            if drone_id in revoked_drones:
+                logger.warning(f"[GS] 🛡️ Ignoring registration from revoked drone {drone_id}")
+                return
             is_new = drone_id not in registered_drones
             registered_drones[drone_id] = pk_hex
             if is_new:
                 logger.info(f"[GS] 📋 Registered active drone in swarm: {drone_id} (Total: {len(registered_drones)})")
+
+            # Part 2: Dynamic Replacement Onboarding (evaluate existing f(x) at new_x with zero rekey)
+            if shares_initialized and drone_id not in assigned_shares and len(assigned_shares) >= reconstruct_threshold:
+                existing_pts = [(int(s[0]), int(s[1])) for s in assigned_shares.values()][:reconstruct_threshold]
+                next_x = max((int(s[0]) for s in assigned_shares.values()), default=0) + 1
+                new_share = gs.issue_replacement_share(existing_pts, next_x)
+                assigned_shares[drone_id] = (new_share[0], new_share[1])
+                logger.info(f"[GS] 🆕 Dynamically onboarded replacement {drone_id} at x={next_x} (Zero key-reset!)")
+                broadcast_registry()
 
     transport.register_handler(TOPIC_TELEMETRY, on_telemetry)
     transport.register_handler(TOPIC_REGISTRY, on_registry)
@@ -186,9 +213,10 @@ def main():
     shares = generate_shares(mission_key_int, threshold=reconstruct_threshold, num_shares=actual_n)
 
     # Assign each registered drone its exact unique coordinate (1..n)
-    for idx, d_id in enumerate(registered_drones.keys()):
+    for idx, d_id in enumerate(list(registered_drones.keys())):
         assigned_shares[d_id] = (shares[idx][0], shares[idx][1])
         logger.info(f"[GS] 📦 Assigned share (x={shares[idx][0]}) to {d_id}")
+    shares_initialized = True
 
     broadcast_registry()
     time.sleep(1.5)

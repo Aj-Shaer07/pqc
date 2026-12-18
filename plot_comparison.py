@@ -881,7 +881,7 @@ def plot_rogue_gs_and_safety_defense(output_path: str):
                markerscale=0.55, labelspacing=0.85, handletextpad=0.8, borderpad=0.7)
 
     # -------------------------------------------------------------------------
-    # (B) Multi-Operator Falcon-512 Verification Overhead across Hardware
+    # (B) Multi-Operator Falcon-512 Verification Overhead (Native C Projection)
     # -------------------------------------------------------------------------
     processors = [
         "Raspberry Pi CM4\n(Cortex-A72 @ 1.5GHz)\nCompanion Tier",
@@ -891,6 +891,7 @@ def plot_rogue_gs_and_safety_defense(output_path: str):
     x_pos = np.arange(len(processors))
     bar_width = 0.22
 
+    # Native C (liboqs / PQClean) reference timings for 1, 2, and 3 Falcon-512 verifications
     sig_1_times = [0.078, 0.042, 0.015]  # Single operator (sub-quorum: rejected)
     sig_2_times = [0.156, 0.084, 0.030]  # Dual operator quorum (2-of-2: authorized)
     sig_3_times = [0.234, 0.126, 0.045]  # Strict triple operator (3-of-3: authorized)
@@ -911,17 +912,17 @@ def plot_rogue_gs_and_safety_defense(output_path: str):
              ha="right", va="bottom", fontsize=7.6, fontweight="bold", color="#e41a1c")
 
     # Real-Time Budget Information Card (Top-Left)
-    ax2.text(0.04, 0.95, "AUTOPILOT REAL-TIME BUDGET (100 Hz = 10 ms Frame):\n• CM4 Dual-Sig Overhead: 0.156 ms (1.56% of flight frame)\n• CPU Flight Headroom: > 98.4% Available\n• Determinism: Falcon-512 Verification in Sub-Millisecond",
-             transform=ax2.transAxes, va="top", fontsize=7.6, fontweight="bold", color="#0b3c5d",
+    ax2.text(0.03, 0.96, "NATIVE C (liboqs) PROJECTION (10 ms Frame):\n• CM4 Dual-Sig (C): 0.156 ms (1.56% of frame)\n• Flight Avionics Headroom: > 98.4% Available\n• Pure-Python Testbed: ~5.6 ms/sig on Xeon",
+             transform=ax2.transAxes, va="top", fontsize=7.1, fontweight="bold", color="#0b3c5d",
              bbox=dict(boxstyle="round,pad=0.35", facecolor="#f0f8ff", edgecolor="#4682b4", alpha=0.96))
 
-    ax2.set_ylabel("Local Verification Latency (ms)", fontsize=10.5, fontweight="bold")
-    ax2.set_title("(B) Multi-Operator Falcon-512 Verification Scalability\n(Companion Processor Hardware Benchmarks)", fontsize=11.5, fontweight="bold", pad=10)
+    ax2.set_ylabel("Projected Native C Verify Latency (ms)", fontsize=10.5, fontweight="bold")
+    ax2.set_title("(B) Multi-Operator Falcon-512 Verification Scalability\n(Projected Native C / liboqs Reference vs Flight Budget)", fontsize=11.5, fontweight="bold", pad=10)
     ax2.set_xticks(x_pos)
     ax2.set_xticklabels(processors, fontsize=8.8, fontweight="bold")
-    ax2.set_ylim(0, 0.44)
+    ax2.set_ylim(0, 0.45)
     ax2.grid(True, linestyle="--", alpha=0.5, axis="y")
-    ax2.legend(loc="upper right", fontsize=7.6, framealpha=0.96)
+    ax2.legend(loc="upper right", fontsize=7.2, framealpha=0.96)
 
     # -------------------------------------------------------------------------
     # (C) Threat Neutralization Scorecard for Rogue Ground Station Attacks

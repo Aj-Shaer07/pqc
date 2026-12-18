@@ -598,7 +598,7 @@ To eliminate single-operator vulnerability and rogue ground station hijackings, 
      - **Duplicate Replay Attack:** Double-signing with identical operator key -> Rejected ($|\text{distinct operators}| = 1 < 2$).
      - **Hybrid Forgery Attack:** Legitimate key + unpinned rogue key -> Rejected (untrusted key discarded).
      - **Corrupted In-Transit Signature:** 1 valid key + 1 bit-flipped signature -> Rejected (Falcon-512 verification failure).
-   - **Autopilot Overhead:** Dual Falcon-512 verification requires only **0.156 ms on Raspberry Pi CM4** (< 1.6% of a 100 Hz / 10 ms autopilot flight frame), preserving >98.4% CPU headroom for flight avionics.
+   - **Autopilot Overhead (Native C Projection vs Pure-Python Prototype):** Under a native C implementation (`liboqs` / `PQClean`), dual Falcon-512 verification projects to **0.156 ms on Raspberry Pi CM4** (< 1.6% of a 100 Hz / 10 ms autopilot flight frame), preserving >98.4% CPU headroom for flight avionics; the unoptimized pure-Python `falcon_py` testbed measures **~5.59 ms** per signature unthrottled on Xeon (and **~23.9–34.9 ms** inside CPU-throttled Docker containers).
 
 ---
 

@@ -16,7 +16,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger("DroneDaemon")
 
-from pqc_swarm import DroneNode, TrustRegistry, CommandMessage, ApprovalMessage, ShareMessage
+from pqc_swarm import (
+    DroneNode,
+    TrustRegistry,
+    CommandMessage,
+    ApprovalMessage,
+    ShareMessage,
+    RevocationNotice,
+    HeartbeatMessage,
+)
 from pqc_swarm.networking import (
     SwarmMQTTTransport,
     TOPIC_COMMANDS,
@@ -116,6 +124,51 @@ def main():
             min_sigs = int(data.get("min_gs_signatures", 1))
             trust_registry.set_min_gs_signatures(min_sigs)
             logger.info(f"[{drone_id}] 🔑 Synchronized {len(data['gs_operators'])} GS operator key(s) (min_required={min_sigs}).")
+
+        # Part 2: Signed RevocationNotice broadcast
+        if "revocation_notice" in data:
+            try:
+                notice = RevocationNotice.from_dict(data["revocation_notice"])
+                rev_ok, _ = drone.process_revocation_notice(notice)
+                if rev_ok:
+                    logger.warning(f"[{drone_id}] 🚫 REVOCATION ACCEPTED: {notice.drone_id} ejected ({notice.reason})")
+                    transport.publish(TOPIC_TELEMETRY, {
+                        "drone_id": drone_id,
+                        "event": "SECURITY_ALERT",
+                        "alert_type": "NODE_REVOKED",
+                        "revoked_drone": notice.drone_id,
+                        "reason": notice.reason,
+                        "timestamp": time.time(),
+                    })
+                    if (
+                        drone.rtl_triggered
+                        or trust_registry.total_nodes < drone.approval_threshold
+                        or trust_registry.total_nodes < drone.reconstruct_threshold
+                    ):
+                        if not drone.rtl_triggered:
+                            drone.trigger_failsafe_rtl(
+                                f"QUORUM_COLLAPSE: active={trust_registry.total_nodes} < required "
+                                f"(ka={drone.approval_threshold}, ks={drone.reconstruct_threshold})"
+                            )
+                        logger.critical(f"[{drone_id}] 🚨 FAILSAFE_RTL TRIGGERED: {drone.failsafe_reason}")
+                        transport.publish(TOPIC_TELEMETRY, {
+                            "drone_id": drone_id,
+                            "event": "FAILSAFE_ALERT",
+                            "alert_type": "QUORUM_COLLAPSE",
+                            "reason": drone.failsafe_reason,
+                            "timestamp": time.time(),
+                        })
+            except Exception as e:
+                logger.warning(f"[{drone_id}] 🛡️ Invalid/malformed RevocationNotice dropped: {e}")
+
+        # Part 2: Peer Heartbeat tracking
+        if "heartbeat" in data:
+            try:
+                hb = HeartbeatMessage.from_dict(data["heartbeat"])
+                if hb.drone_id != drone_id:
+                    drone.receive_heartbeat(hb)
+            except Exception:
+                pass
 
         # Synchronize full cluster peer registry broadcasted by Ground Station
         if "peer_registry" in data:
@@ -235,11 +288,12 @@ def main():
                 transport.publish(TOPIC_SHARES, share_msg.to_dict())
         else:
             reason = drone.last_rejection_reason or "Invalid peer approval"
+            alert_type = "REVOKED_PEER_REJECTED" if "Revoked" in reason else "APPROVAL_REJECTED"
             logger.warning(f"[{drone_id}] ⚠️ Peer approval from {app.drone_id} rejected: {reason}")
             transport.publish(TOPIC_TELEMETRY, {
                 "drone_id": drone_id,
                 "event": "SECURITY_ALERT",
-                "alert_type": "APPROVAL_REJECTED",
+                "alert_type": alert_type,
                 "reason": reason,
                 "source_peer": app.drone_id,
                 "command_id": app.command_id,
@@ -273,11 +327,12 @@ def main():
             logger.info(f"[{drone_id}] 📥 Verified & accepted Shamir share from {share_msg.drone_id} ({enc_tag})")
         else:
             reason = drone.last_rejection_reason or "Verification failed"
+            alert_type = "REVOKED_PEER_REJECTED" if "Revoked" in reason else "SHARE_REJECTED"
             logger.warning(f"[{drone_id}] ❌ Rejected share from {share_msg.drone_id}: {reason}")
             transport.publish(TOPIC_TELEMETRY, {
                 "drone_id": drone_id,
                 "event": "SECURITY_ALERT",
-                "alert_type": "SHARE_REJECTED",
+                "alert_type": alert_type,
                 "reason": reason,
                 "source_peer": share_msg.drone_id,
                 "command_id": share_msg.command_id,
@@ -322,8 +377,27 @@ def main():
 
     logger.info(f"[{drone_id}] Daemon active and listening for swarm events...")
 
-    # Main loop
+    # Main loop (optional periodic heartbeat & quorum-collapse monitor when HEARTBEAT_INTERVAL > 0)
+    heartbeat_interval = float(os.getenv("HEARTBEAT_INTERVAL", "0"))
+    last_hb = time.time()
+    rtl_alert_sent = False
     while running:
+        if heartbeat_interval > 0 and (time.time() - last_hb >= heartbeat_interval):
+            last_hb = time.time()
+            if not drone.rtl_triggered:
+                hb = drone.create_heartbeat()
+                transport.publish(TOPIC_REGISTRY, {"heartbeat": hb.to_dict()})
+                collapsed, reason = drone.check_quorum_collapse(timeout_sec=heartbeat_interval * 3.0)
+                if collapsed and not rtl_alert_sent:
+                    rtl_alert_sent = True
+                    logger.critical(f"[{drone_id}] 🚨 FAILSAFE_RTL TRIGGERED: {reason}")
+                    transport.publish(TOPIC_TELEMETRY, {
+                        "drone_id": drone_id,
+                        "event": "FAILSAFE_ALERT",
+                        "alert_type": "QUORUM_COLLAPSE",
+                        "reason": reason,
+                        "timestamp": time.time(),
+                    })
         time.sleep(1)
 
     transport.disconnect()

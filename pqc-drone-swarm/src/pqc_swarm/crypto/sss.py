@@ -61,15 +61,15 @@ def generate_shares(
     return shares
 
 
-def reconstruct_secret(shares: List[Tuple[int, int]], prime: int = PRIME) -> int:
+def interpolate_polynomial_at_x(shares: List[Tuple[int, int]], x_target: int, prime: int = PRIME) -> int:
     """
-    Reconstruct secret from k or more shares using Lagrange interpolation at x=0.
-    Enforces distinct x-coordinates and valid prime field bounds.
+    Evaluate the unique degree-(k-1) polynomial defined by k or more shares at x_target
+    using Lagrange interpolation over GF(prime).
+    x_target=0 reconstructs the root secret; x_target=n_new generates a replacement share.
     """
     if not shares:
-        raise ValueError("Cannot reconstruct secret from empty share list.")
+        raise ValueError("Cannot interpolate polynomial from empty share list.")
 
-    # Validate coordinate types and field bounds
     x_seen = set()
     for s in shares:
         if not validate_share(s, prime):
@@ -78,16 +78,40 @@ def reconstruct_secret(shares: List[Tuple[int, int]], prime: int = PRIME) -> int
             raise ValueError(f"Duplicate x-coordinate ({s[0]}) detected in share set.")
         x_seen.add(s[0])
 
-    secret = 0
+    val = 0
     for j, (xj, yj) in enumerate(shares):
         num = 1
         den = 1
         for m, (xm, _) in enumerate(shares):
             if m != j:
-                num = (num * (-xm % prime)) % prime
+                num = (num * ((x_target - xm) % prime)) % prime
                 den = (den * ((xj - xm) % prime)) % prime
 
         lagrange_weight = (num * pow(den, -1, prime)) % prime
-        secret = (secret + (yj * lagrange_weight) % prime) % prime
+        val = (val + (yj * lagrange_weight) % prime) % prime
 
-    return secret
+    return val
+
+
+def generate_replacement_share(
+    existing_shares: List[Tuple[int, int]], new_x: int, prime: int = PRIME
+) -> Tuple[int, int]:
+    """
+    Dynamically evaluate the existing secret polynomial at a fresh index new_x
+    using k or more existing shares, onboarding a replacement drone without rekeying.
+    """
+    if not isinstance(new_x, int) or new_x < 1 or new_x >= prime:
+        raise ValueError(f"New share coordinate x must be in range [1, {prime - 1}].")
+    if new_x in {s[0] for s in existing_shares}:
+        raise ValueError(f"Coordinate x={new_x} already exists in active swarm.")
+
+    new_y = interpolate_polynomial_at_x(existing_shares, x_target=new_x, prime=prime)
+    return (new_x, new_y)
+
+
+def reconstruct_secret(shares: List[Tuple[int, int]], prime: int = PRIME) -> int:
+    """
+    Reconstruct secret from k or more shares using Lagrange interpolation at x=0.
+    Enforces distinct x-coordinates and valid prime field bounds.
+    """
+    return interpolate_polynomial_at_x(shares, x_target=0, prime=prime)

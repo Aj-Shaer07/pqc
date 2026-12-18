@@ -10,10 +10,22 @@ if _src_dir not in sys.path:
     sys.path.insert(0, _src_dir)
 
 from pqc_swarm.crypto.falcon import FalconSigner
-from pqc_swarm.crypto.sss import generate_shares, reconstruct_secret, validate_share, PRIME
+from pqc_swarm.crypto.sss import (
+    generate_shares,
+    generate_replacement_share,
+    reconstruct_secret,
+    validate_share,
+    PRIME,
+)
 from pqc_swarm.crypto.aead import generate_mission_key, encrypt_payload, decrypt_payload
 from pqc_swarm.networking.mqtt_client import SwarmMQTTTransport, MAX_WIRE_PAYLOAD_BYTES
-from pqc_swarm.models.messages import CommandMessage, ApprovalMessage, ShareMessage
+from pqc_swarm.models.messages import (
+    CommandMessage,
+    ApprovalMessage,
+    ShareMessage,
+    RevocationNotice,
+    HeartbeatMessage,
+)
 from pqc_swarm.models.registry import TrustRegistry
 from pqc_swarm.sim.in_memory_sim import run_decentralized_simulation
 
@@ -697,6 +709,137 @@ class TestPQCDroneSwarm(unittest.TestCase):
 
         ok, _ = drone.verify_gs_command(empty_cmd)
         self.assertFalse(ok)
+
+    def test_part2_signed_network_revocation(self):
+        """Verify GS-signed RevocationNotice ejects a captured drone and rejects forged notices."""
+        registry = TrustRegistry()
+        gs = GroundStationNode()
+        registry.set_gs_public_key(gs.public_key)
+
+        mesh_key = generate_mission_key()
+        mission_key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(mission_key, "big"), threshold=3, num_shares=5)
+        d1 = DroneNode("DRONE_1", shares[0], approval_threshold=3, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+        d3 = DroneNode("DRONE_3", shares[2], approval_threshold=3, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+
+        # Forged RevocationNotice from rogue key must be rejected
+        rogue_signer = FalconSigner(512)
+        r_sk, _ = rogue_signer.keygen()
+        notice, _ = gs.create_revocation_notice("DRONE_3", reason="CAPTURED")
+        forged_notice = notice.with_signature(rogue_signer.sign(r_sk, notice.digest()))
+        ok_forged, _ = d1.process_revocation_notice(forged_notice)
+        self.assertFalse(ok_forged)
+        self.assertTrue(registry.is_trusted("DRONE_3"))
+
+        # Valid GS-signed RevocationNotice ejects DRONE_3 across peers and self-zeroizes DRONE_3
+        ok_valid, _ = d1.process_revocation_notice(notice)
+        self.assertTrue(ok_valid)
+        self.assertFalse(registry.is_trusted("DRONE_3"))
+        self.assertTrue(registry.is_revoked("DRONE_3"))
+
+        ok_self, _ = d3.process_revocation_notice(
+            RevocationNotice.from_dict(notice.to_dict()).with_signature(bytes.fromhex(notice.signature_hex))
+        )
+        # Anti-replay rejects duplicate nonce only if same notice replayed on same filter; verify d3 on fresh notice:
+        notice_d3, _ = gs.create_revocation_notice("DRONE_3", reason="CAPTURED")
+        self.assertTrue(d3.process_revocation_notice(notice_d3)[0])
+        self.assertTrue(d3.rtl_triggered)
+        self.assertEqual(d3.share, (0, 0))
+
+        # Subsequent approval & share from revoked DRONE_3 must be dropped prior to verification
+        cmd, _ = gs.create_command({"action": "PATROL"}, mission_key)
+        self.assertTrue(d1.verify_gs_command(cmd)[0])
+        bad_app = ApprovalMessage(cmd.command_id, "DRONE_3", time.time(), "00" * 64)
+        self.assertFalse(d1.process_peer_approval(bad_app)[0])
+        self.assertIn("Revoked drone rejected", d1.last_rejection_reason)
+
+        bad_share = ShareMessage(cmd.command_id, "DRONE_3", x=3, y=999, timestamp=time.time(), signature_hex="00" * 64)
+        self.assertFalse(d1.receive_share(bad_share))
+        self.assertIn("Revoked drone rejected", d1.last_rejection_reason)
+
+    def test_part2_dynamic_replacement_onboarding_zero_rekey(self):
+        """Verify replacement share evaluation over GF(2^521 - 1) reconstructs exact K_mission without rekeying."""
+        registry = TrustRegistry()
+        gs = GroundStationNode()
+        registry.set_gs_public_key(gs.public_key)
+
+        mesh_key = generate_mission_key()
+        mission_key = generate_mission_key()
+        mission_int = int.from_bytes(mission_key, "big")
+        shares = generate_shares(mission_int, threshold=3, num_shares=5)
+
+        d1 = DroneNode("DRONE_1", shares[0], approval_threshold=3, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+        d2 = DroneNode("DRONE_2", shares[1], approval_threshold=3, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+
+        # Onboard replacement DRONE_6 at x=6 using ks=3 existing shares (zero rekeying of d1, d2)
+        share_6 = gs.issue_replacement_share(shares[:3], new_x=6)
+        self.assertEqual(share_6[0], 6)
+        d6 = DroneNode("DRONE_6", share_6, approval_threshold=3, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+
+        # Full end-to-end execution combining existing d1, d2 + onboarded d6
+        cmd, _ = gs.create_command({"action": "RECON", "lat": 35.1, "lon": 78.1, "alt": 80}, mission_key)
+        for d in (d1, d2, d6):
+            self.assertTrue(d.verify_gs_command(cmd)[0])
+        apps = [d.create_approval(cmd.command_id)[0] for d in (d1, d2, d6)]
+        for receiver in (d1, d2, d6):
+            for app in apps:
+                if app.drone_id != receiver.drone_id:
+                    self.assertTrue(receiver.process_peer_approval(app)[0])
+            self.assertTrue(receiver.can_release_share(cmd.command_id))
+
+        shs = [d.provide_share(cmd.command_id) for d in (d1, d2, d6)]
+        for s in shs:
+            if s.drone_id != d1.drone_id:
+                self.assertTrue(d1.receive_share(s))
+        executed = d1.execute_command(cmd.command_id)
+        self.assertEqual(executed, {"action": "RECON", "lat": 35.1, "lon": 78.1, "alt": 80})
+
+        # Duplicate x or invalid x=0 must raise ValueError
+        with self.assertRaises(ValueError):
+            generate_replacement_share(shares[:3], new_x=1)
+        with self.assertRaises(ValueError):
+            generate_replacement_share(shares[:3], new_x=0)
+
+    def test_part2_heartbeat_quorum_collapse_rtl(self):
+        """Verify peer heartbeat tracking and autonomous FAILSAFE_RTL zeroization on quorum collapse."""
+        registry = TrustRegistry()
+        gs = GroundStationNode()
+        registry.set_gs_public_key(gs.public_key)
+
+        mesh_key = generate_mission_key()
+        mission_key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(mission_key, "big"), threshold=3, num_shares=5)
+        drones = [
+            DroneNode(f"DRONE_{i+1}", shares[i], approval_threshold=4, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+            for i in range(5)
+        ]
+
+        now = time.time()
+        # All 5 drones send signed heartbeats -> active=5 >= ka=4
+        for d in drones[1:]:
+            hb = d.create_heartbeat()
+            self.assertTrue(drones[0].receive_heartbeat(hb, current_time=now))
+        self.assertEqual(drones[0].active_peer_count(timeout_sec=10.0, current_time=now), 5)
+        collapsed, _ = drones[0].check_quorum_collapse(timeout_sec=10.0, current_time=now)
+        self.assertFalse(collapsed)
+
+        # Simulate battle attrition: revoke 2 nodes -> active=3 < ka=4 -> autonomous FAILSAFE_RTL
+        n4, _ = gs.create_revocation_notice("DRONE_4", reason="SHOT_DOWN")
+        n5, _ = gs.create_revocation_notice("DRONE_5", reason="SHOT_DOWN")
+        self.assertTrue(drones[0].process_revocation_notice(n4, current_time=now)[0])
+        self.assertTrue(drones[0].process_revocation_notice(n5, current_time=now)[0])
+
+        collapsed, reason = drones[0].check_quorum_collapse(timeout_sec=10.0, current_time=now)
+        self.assertTrue(collapsed)
+        self.assertIn("QUORUM_COLLAPSE", reason)
+        self.assertTrue(drones[0].rtl_triggered)
+        self.assertEqual(drones[0].share, (0, 0))
+        self.assertIsNone(drones[0].mesh_key)
+
+        # Post-RTL commands must be rejected
+        cmd, _ = gs.create_command({"action": "STRIKE"}, mission_key)
+        self.assertFalse(drones[0].verify_gs_command(cmd)[0])
+        self.assertIn("FAILSAFE_RTL", drones[0].last_rejection_reason)
 
 
 if __name__ == "__main__":

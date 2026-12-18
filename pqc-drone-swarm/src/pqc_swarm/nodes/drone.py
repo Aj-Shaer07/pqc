@@ -9,7 +9,13 @@ from pqc_swarm.crypto.falcon import FalconSigner
 from pqc_swarm.crypto.sss import reconstruct_secret, validate_share, PRIME
 from pqc_swarm.crypto.aead import encrypt_payload, decrypt_payload
 from pqc_swarm.crypto.anti_replay import AntiReplayFilter
-from pqc_swarm.models.messages import CommandMessage, ApprovalMessage, ShareMessage
+from pqc_swarm.models.messages import (
+    CommandMessage,
+    ApprovalMessage,
+    ShareMessage,
+    RevocationNotice,
+    HeartbeatMessage,
+)
 from pqc_swarm.models.registry import TrustRegistry
 
 
@@ -75,6 +81,11 @@ class DroneNode:
         self.command_metrics: Dict[str, Dict[str, Any]] = {}
         self.last_rejection_reason: Optional[str] = None
 
+        # Part 2: Dynamic churn, heartbeat liveness & autonomous RTL fail-safe state
+        self.rtl_triggered: bool = False
+        self.failsafe_reason: Optional[str] = None
+        self.peer_heartbeats: Dict[str, float] = {self.drone_id: time.time()}
+
     def validate_geofence(self, data: Any) -> Tuple[bool, str]:
         """
         Validate operational coordinates against local autonomous geofence bounds.
@@ -134,6 +145,10 @@ class DroneNode:
         Returns (is_valid, elapsed_seconds).
         """
         start = time.perf_counter()
+
+        if self.rtl_triggered:
+            self.last_rejection_reason = f"Node in FAILSAFE_RTL ({self.failsafe_reason})"
+            return False, time.perf_counter() - start
 
         # 1. Anti-Replay and Freshness verification
         cmd_identifier = f"CMD:{command.command_id}:{command.nonce_hex}"
@@ -234,6 +249,9 @@ class DroneNode:
         Sign and issue an approval for a verified command.
         Returns (approval_message, elapsed_seconds).
         """
+        if self.rtl_triggered:
+            raise RuntimeError(f"Cannot approve command {command_id}: node in FAILSAFE_RTL ({self.failsafe_reason})")
+
         unsigned_app = ApprovalMessage(
             command_id=command_id,
             drone_id=self.drone_id,
@@ -275,6 +293,11 @@ class DroneNode:
         Ensures freshness, sender trust, and Falcon signature validity.
         """
         start = time.perf_counter()
+
+        # 0. Drop revoked peers prior to signature verification
+        if self.trust_registry.is_revoked(approval.drone_id):
+            self.last_rejection_reason = f"Revoked drone rejected: {approval.drone_id}"
+            return False, time.perf_counter() - start
 
         # 1. Anti-Replay and Freshness verification
         app_identifier = f"APP:{approval.command_id}:{approval.drone_id}"
@@ -324,6 +347,8 @@ class DroneNode:
         ChaCha20-Poly1305 AEAD broadcast encryption with anti-replay timestamp & nonce,
         ensuring complete wire confidentiality on the MQTT broadcast channel.
         """
+        if self.rtl_triggered:
+            raise RuntimeError(f"Cannot provide share for {command_id}: node in FAILSAFE_RTL ({self.failsafe_reason})")
         now = time.time()
         if self.mesh_key:
             # Broadcast Encryption: Encrypt (x, y) payload
@@ -363,6 +388,11 @@ class DroneNode:
         Verify peer share signature, anti-replay freshness, decrypt AEAD ciphertext if encrypted,
         validate field coordinates, enforce single-drone quota, and store verified share.
         """
+        # 0. Drop revoked peers before signature/AEAD verification
+        if self.trust_registry.is_revoked(share_msg.drone_id):
+            self.last_rejection_reason = f"Revoked drone rejected: {share_msg.drone_id}"
+            return False
+
         # 1. Anti-Replay check if timestamp is present
         share_identifier = ""
         if share_msg.timestamp > 0.0:
@@ -455,7 +485,7 @@ class DroneNode:
         Instruments metrics for Lagrange reconstruction and AEAD decryption.
         """
         with self._state_lock:
-            if not self.can_execute(command_id):
+            if self.rtl_triggered or not self.can_execute(command_id):
                 return None
 
             command = self.known_commands.get(command_id)
@@ -513,3 +543,159 @@ class DroneNode:
     def get_metrics(self, command_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve recorded performance metrics for a given command."""
         return self.command_metrics.get(command_id)
+
+    # =========================================================================
+    # Part 2: Signed Network Revocation, Heartbeat Tracking & Autonomous RTL
+    # =========================================================================
+
+    def trigger_failsafe_rtl(self, reason: str) -> None:
+        """
+        Autonomous Return-to-Launch fail-safe: abort pending missions and
+        zeroize in-memory Shamir shares and mesh session keys.
+        """
+        with self._state_lock:
+            self.rtl_triggered = True
+            self.failsafe_reason = reason
+            self.share = (0, 0)
+            self.mesh_key = None
+            self.known_commands.clear()
+            self.peer_approvals.clear()
+            self.collected_shares.clear()
+            self.share_contributors.clear()
+
+    def process_revocation_notice(
+        self,
+        notice: RevocationNotice,
+        current_time: Optional[float] = None,
+    ) -> Tuple[bool, float]:
+        """
+        Verify a GS-signed RevocationNotice, eject the target drone from TrustRegistry,
+        purge its pending votes/shares, and evaluate self/quorum impact.
+        """
+        start = time.perf_counter()
+        rev_identifier = f"REVOKE:{notice.drone_id}:{notice.nonce_hex}"
+        is_fresh, reason = self.anti_replay.check_freshness(
+            rev_identifier, notice.timestamp, current_time=current_time
+        )
+        if not is_fresh:
+            self.last_rejection_reason = reason
+            return False, time.perf_counter() - start
+
+        issuer_pk = (
+            self.trust_registry.get_gs_operator_key(notice.issuer_id)
+            or self.trust_registry.gs_public_key
+        )
+        if not issuer_pk:
+            self.last_rejection_reason = "No Ground Station public key in trust registry"
+            return False, time.perf_counter() - start
+
+        try:
+            sig_bytes = bytes.fromhex(notice.signature_hex)
+            is_valid = self.signer.verify(issuer_pk, notice.digest(), sig_bytes)
+        except Exception:
+            is_valid = False
+
+        elapsed = time.perf_counter() - start
+        if not is_valid:
+            self.last_rejection_reason = "Invalid Ground Station signature on RevocationNotice"
+            return False, elapsed
+
+        self.anti_replay.record_seen(rev_identifier, notice.timestamp, current_time=current_time)
+        with self._state_lock:
+            self.trust_registry.revoke_drone(notice.drone_id)
+            self.peer_heartbeats.pop(notice.drone_id, None)
+            for cid in list(self.peer_approvals.keys()):
+                self.peer_approvals[cid].discard(notice.drone_id)
+            for cid in list(self.share_contributors.keys()):
+                self.share_contributors[cid].discard(notice.drone_id)
+            if notice.drone_id == self.drone_id:
+                self.trigger_failsafe_rtl(f"SELF_REVOKED ({notice.reason})")
+            self.last_rejection_reason = None
+
+        return True, elapsed
+
+    def create_heartbeat(self, status: str = "ACTIVE") -> HeartbeatMessage:
+        """Create and Falcon-512 sign a peer liveness heartbeat."""
+        with self._state_lock:
+            now = time.time()
+            self.peer_heartbeats[self.drone_id] = now
+        unsigned = HeartbeatMessage(drone_id=self.drone_id, timestamp=now, status=status)
+        sig = self.signer.sign(self.private_key, unsigned.digest())
+        return unsigned.with_signature(sig)
+
+    def receive_heartbeat(
+        self,
+        heartbeat: HeartbeatMessage,
+        current_time: Optional[float] = None,
+    ) -> bool:
+        """Verify peer heartbeat (dropping revoked nodes prior to verification) and update liveness."""
+        if self.trust_registry.is_revoked(heartbeat.drone_id):
+            self.last_rejection_reason = f"Revoked drone heartbeat dropped: {heartbeat.drone_id}"
+            return False
+        if not self.trust_registry.is_trusted(heartbeat.drone_id):
+            self.last_rejection_reason = f"Untrusted drone heartbeat: {heartbeat.drone_id}"
+            return False
+
+        now = current_time if current_time is not None else time.time()
+        if abs(now - heartbeat.timestamp) > self.anti_replay.window_seconds:
+            self.last_rejection_reason = "Stale peer heartbeat"
+            return False
+
+        peer_pk = self.trust_registry.get_public_key(heartbeat.drone_id)
+        if not peer_pk:
+            return False
+        try:
+            sig_bytes = bytes.fromhex(heartbeat.signature_hex)
+            if not self.signer.verify(peer_pk, heartbeat.digest(), sig_bytes):
+                self.last_rejection_reason = f"Invalid heartbeat signature from {heartbeat.drone_id}"
+                return False
+        except Exception:
+            return False
+
+        with self._state_lock:
+            self.peer_heartbeats[heartbeat.drone_id] = heartbeat.timestamp
+            self.last_rejection_reason = None
+        return True
+
+    def active_peer_count(
+        self,
+        timeout_sec: float = 15.0,
+        current_time: Optional[float] = None,
+    ) -> int:
+        """Count active unrevoked peers (including self when unrevoked) whose heartbeat is fresh."""
+        now = current_time if current_time is not None else time.time()
+        with self._state_lock:
+            if not self.rtl_triggered and not self.trust_registry.is_revoked(self.drone_id):
+                self.peer_heartbeats[self.drone_id] = now
+
+            count = 0
+            for d_id, ts in list(self.peer_heartbeats.items()):
+                if self.trust_registry.is_revoked(d_id):
+                    self.peer_heartbeats.pop(d_id, None)
+                    continue
+                if d_id == self.drone_id or self.trust_registry.is_trusted(d_id):
+                    if (now - ts) <= timeout_sec:
+                        count += 1
+            return count
+
+    def check_quorum_collapse(
+        self,
+        timeout_sec: float = 15.0,
+        current_time: Optional[float] = None,
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Check if active unrevoked drone count dropped below ka or ks.
+        If collapsed, autonomously trigger FAILSAFE_RTL and zeroize ephemeral shares.
+        """
+        with self._state_lock:
+            if self.rtl_triggered:
+                return True, self.failsafe_reason
+            n_active = self.active_peer_count(timeout_sec=timeout_sec, current_time=current_time)
+            if n_active < self.approval_threshold or n_active < self.reconstruct_threshold:
+                reason = (
+                    f"QUORUM_COLLAPSE: active={n_active} < required "
+                    f"(ka={self.approval_threshold}, ks={self.reconstruct_threshold})"
+                )
+                self.trigger_failsafe_rtl(reason)
+                return True, reason
+            return False, None

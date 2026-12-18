@@ -230,3 +230,103 @@ class ShareMessage:
             is_encrypted=self.is_encrypted,
         )
 
+
+@dataclass(frozen=True)
+class RevocationNotice:
+    """Signed notice broadcast over swarm/registry to permanently revoke a compromised drone."""
+    drone_id: str
+    reason: str
+    timestamp: float
+    nonce_hex: str
+    issuer_id: str = "GS_PRIMARY"
+    signature_hex: str = ""
+
+    def canonical_signing_bytes(self) -> bytes:
+        data = {
+            "drone_id": self.drone_id,
+            "issuer_id": self.issuer_id,
+            "nonce_hex": self.nonce_hex,
+            "reason": self.reason,
+            "timestamp": self.timestamp,
+        }
+        return json.dumps(data, sort_keys=True).encode("utf-8")
+
+    def digest(self) -> bytes:
+        return hashlib.sha256(self.canonical_signing_bytes()).digest()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "drone_id": self.drone_id,
+            "reason": self.reason,
+            "timestamp": self.timestamp,
+            "nonce_hex": self.nonce_hex,
+            "issuer_id": self.issuer_id,
+            "signature_hex": self.signature_hex,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "RevocationNotice":
+        return cls(
+            drone_id=data["drone_id"],
+            reason=data.get("reason", "COMPROMISED"),
+            timestamp=float(data["timestamp"]),
+            nonce_hex=data["nonce_hex"],
+            issuer_id=data.get("issuer_id", "GS_PRIMARY"),
+            signature_hex=data.get("signature_hex", ""),
+        )
+
+    def with_signature(self, signature_bytes: bytes) -> "RevocationNotice":
+        return RevocationNotice(
+            drone_id=self.drone_id,
+            reason=self.reason,
+            timestamp=self.timestamp,
+            nonce_hex=self.nonce_hex,
+            issuer_id=self.issuer_id,
+            signature_hex=signature_bytes.hex(),
+        )
+
+
+@dataclass(frozen=True)
+class HeartbeatMessage:
+    """Signed periodic peer heartbeat used for liveness & quorum-collapse detection."""
+    drone_id: str
+    timestamp: float
+    status: str = "ACTIVE"
+    signature_hex: str = ""
+
+    def canonical_signing_bytes(self) -> bytes:
+        data = {
+            "drone_id": self.drone_id,
+            "status": self.status,
+            "timestamp": self.timestamp,
+        }
+        return json.dumps(data, sort_keys=True).encode("utf-8")
+
+    def digest(self) -> bytes:
+        return hashlib.sha256(self.canonical_signing_bytes()).digest()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "drone_id": self.drone_id,
+            "timestamp": self.timestamp,
+            "status": self.status,
+            "signature_hex": self.signature_hex,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "HeartbeatMessage":
+        return cls(
+            drone_id=data["drone_id"],
+            timestamp=float(data["timestamp"]),
+            status=data.get("status", "ACTIVE"),
+            signature_hex=data.get("signature_hex", ""),
+        )
+
+    def with_signature(self, signature_bytes: bytes) -> "HeartbeatMessage":
+        return HeartbeatMessage(
+            drone_id=self.drone_id,
+            timestamp=self.timestamp,
+            status=self.status,
+            signature_hex=signature_bytes.hex(),
+        )
+

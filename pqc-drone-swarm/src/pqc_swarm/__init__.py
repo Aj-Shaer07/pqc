@@ -11,10 +11,21 @@ Features:
 
 from pqc_swarm.nodes.drone import DroneNode
 from pqc_swarm.nodes.ground_station import GroundStationNode
-from pqc_swarm.models.messages import CommandMessage, ApprovalMessage, ShareMessage
+from pqc_swarm.models.messages import (
+    CommandMessage,
+    ApprovalMessage,
+    ShareMessage,
+    RevocationNotice,
+    HeartbeatMessage,
+)
 from pqc_swarm.models.registry import TrustRegistry
 from pqc_swarm.crypto.falcon import FalconSigner
-from pqc_swarm.crypto.sss import generate_shares, reconstruct_secret, PRIME
+from pqc_swarm.crypto.sss import (
+    generate_shares,
+    generate_replacement_share,
+    reconstruct_secret,
+    PRIME,
+)
 from pqc_swarm.crypto.aead import generate_mission_key, encrypt_payload, decrypt_payload
 from pqc_swarm.crypto.anti_replay import AntiReplayFilter
 from pqc_swarm.sim.in_memory_sim import run_decentralized_simulation
@@ -29,10 +40,13 @@ __all__ = [
     "CommandMessage",
     "ApprovalMessage",
     "ShareMessage",
+    "RevocationNotice",
+    "HeartbeatMessage",
     "TrustRegistry",
     # Crypto
     "FalconSigner",
     "generate_shares",
+    "generate_replacement_share",
     "reconstruct_secret",
     "PRIME",
     "generate_mission_key",

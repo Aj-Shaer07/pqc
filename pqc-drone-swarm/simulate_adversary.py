@@ -35,10 +35,18 @@ from pqc_swarm import (
     TrustRegistry,
     generate_mission_key,
     generate_shares,
+    generate_replacement_share,
+    reconstruct_secret,
 )
 from pqc_swarm.crypto.aead import encrypt_payload, decrypt_payload
 from pqc_swarm.crypto.falcon import FalconSigner
-from pqc_swarm.models.messages import CommandMessage, ApprovalMessage, ShareMessage
+from pqc_swarm.models.messages import (
+    CommandMessage,
+    ApprovalMessage,
+    ShareMessage,
+    RevocationNotice,
+    HeartbeatMessage,
+)
 from pqc_swarm.networking import (
     SwarmMQTTTransport,
     TOPIC_COMMANDS,
@@ -946,16 +954,196 @@ def run_standalone_demo():
     assert full_ok, "Drone rejected fully authorized 2-of-2 multi-operator command!"
     logger.info("  ✅ Complete multi-sig (2-of-2: Commander + Safety) successfully verified and authorized.")
 
+    # 8. Part 2: Dynamic Churn (Signed Revocation, Replacement Onboarding, Quorum-Collapse RTL)
+    logger.info("\n[TEST 8] Part 2: Dynamic Swarm Membership, Revocation, Onboarding & RTL...")
+    churn_reg = TrustRegistry()
+    churn_gs = GroundStationNode()
+    churn_reg.set_gs_public_key(churn_gs.public_key)
+    churn_key = generate_mission_key()
+    churn_key_int = int.from_bytes(churn_key, "big")
+    churn_shares = generate_shares(churn_key_int, threshold=3, num_shares=5)
+    churn_drones = [
+        DroneNode(
+            f"DRONE_{i+1}",
+            churn_shares[i],
+            approval_threshold=4,
+            reconstruct_threshold=3,
+            trust_registry=churn_reg,
+            mesh_key=mesh_key,
+        )
+        for i in range(5)
+    ]
+
+    # 8a. Spoofed RevocationNotice rejected; valid GS-signed RevocationNotice ejects DRONE_3
+    rogue_rev_signer = FalconSigner(512)
+    r_rev_sk, _ = rogue_rev_signer.keygen()
+    valid_notice, _ = churn_gs.create_revocation_notice("DRONE_3", reason="NODE_CAPTURED")
+    spoof_sig = rogue_rev_signer.sign(r_rev_sk, valid_notice.digest())
+    spoof_notice = valid_notice.with_signature(spoof_sig)
+    assert not churn_drones[0].process_revocation_notice(spoof_notice)[0], "Accepted forged RevocationNotice!"
+    assert churn_drones[0].process_revocation_notice(valid_notice)[0], "Rejected valid GS RevocationNotice!"
+    churn_drones[2].process_revocation_notice(valid_notice)
+    assert churn_drones[2].rtl_triggered, "Revoked node did not self-zeroize!"
+
+    # Revoked drone's subsequent approval & share must be dropped prior to verification
+    cmd_churn, _ = churn_gs.create_command({"action": "PATROL", "lat": 35.1, "lon": 78.1, "alt": 90}, churn_key)
+    spoof_app = ApprovalMessage(
+        command_id=cmd_churn.command_id,
+        drone_id="DRONE_3",
+        timestamp=time.time(),
+        signature_hex="00" * 32,
+    )
+    assert not churn_drones[0].process_peer_approval(spoof_app)[0]
+    assert "Revoked" in (churn_drones[0].last_rejection_reason or "")
+    logger.info("  ✅ Signed RevocationNotice verified: DRONE_3 ejected & post-revocation packets dropped.")
+
+    # 8b. Dynamic Replacement Onboarding (evaluate f(x) at x=6 with zero rekeying)
+    share_6 = churn_gs.issue_replacement_share(churn_shares[:3], new_x=6)
+    drone_6 = DroneNode(
+        "DRONE_6",
+        share_6,
+        approval_threshold=4,
+        reconstruct_threshold=3,
+        trust_registry=churn_reg,
+        mesh_key=mesh_key,
+    )
+    rec_int = reconstruct_secret([churn_drones[0].share, churn_drones[1].share, drone_6.share])
+    assert rec_int == churn_key_int, "Replacement share failed threshold reconstruction!"
+    logger.info(f"  ✅ Replacement DRONE_6 onboarded at x=6: reconstructed identical K_mission (0 active nodes rekeyed).")
+
+    # 8c. Battle Attrition -> Quorum Collapse triggers FAILSAFE_RTL + key zeroization
+    now_ts = time.time()
+    for d in [churn_drones[0], churn_drones[1], churn_drones[3], drone_6]:
+        hb = d.create_heartbeat()
+        churn_drones[0].receive_heartbeat(hb, current_time=now_ts)
+    assert not churn_drones[0].check_quorum_collapse(timeout_sec=10.0, current_time=now_ts)[0]
+    # Advance clock past timeout while 2 peers drop offline -> active=2 < ka=4
+    collapsed, reason = churn_drones[0].check_quorum_collapse(timeout_sec=10.0, current_time=now_ts + 25.0)
+    assert collapsed and churn_drones[0].rtl_triggered
+    assert churn_drones[0].share == (0, 0) and churn_drones[0].mesh_key is None
+    logger.info(f"  ✅ Quorum collapse detected ({reason}): FAILSAFE_RTL triggered & shares zeroized.")
+
     logger.info("\n" + "=" * 75)
-    logger.info("🏆 ALL 7 RED-TEAM ADVERSARY BATTERIES PASSED (100% CRYPTOGRAPHIC CONTAINMENT)")
+    logger.info("🏆 ALL 8 RED-TEAM & CHURN BATTERIES PASSED (100% CRYPTOGRAPHIC CONTAINMENT)")
     logger.info("=" * 75)
+
+
+# =====================================================================
+# SCENARIO 9: LIVE PART 2 CHURN (REVOCATION, ONBOARDING & QUORUM RTL)
+# =====================================================================
+def run_churn(
+    broker_host: str,
+    broker_port: int,
+    duration_sec: int = 15,
+    target_drone: str = "all",
+    collapse_quorum: bool = True,
+):
+    """
+    Scenario 9: Live Docker Part 2 Churn & Revocation Simulation.
+    1. Dynamically onboards replacement node DRONE_REPLACEMENT_99 via GS polynomial evaluation.
+    2. Broadcasts a Falcon-512 signed RevocationNotice over swarm/registry and verifies rejection of revoked packets.
+    3. Optionally revokes additional peers until active < ka to verify FAILSAFE_ALERT: QUORUM_COLLAPSE.
+    """
+    mode_title = "CHURN + REVOCATION + QUORUM RTL" if collapse_quorum else "CRYPTOGRAPHIC NODE REVOCATION"
+    logger.info("=" * 70)
+    logger.info(f"🛡️ SCENARIO 9 (PART 2): {mode_title}")
+    logger.info("=" * 70)
+
+    transport = SwarmMQTTTransport("CHURN_EVALUATOR", broker_host, broker_port)
+    discovered_peers = set()
+    assigned_shares_seen: Dict[str, Any] = {}
+    revocation_alerts = []
+    revoked_reject_alerts = []
+    failsafe_alerts = []
+
+    def on_registry(topic: str, data: Dict[str, Any]):
+        if "peer_registry" in data:
+            discovered_peers.update(data["peer_registry"].keys())
+        if data.get("drone_id") and data.get("public_key_hex"):
+            discovered_peers.add(data["drone_id"])
+        if "assigned_shares" in data:
+            assigned_shares_seen.update(data["assigned_shares"])
+
+    def on_telemetry(topic: str, data: Dict[str, Any]):
+        ev = data.get("event")
+        d_id = data.get("drone_id")
+        atype = data.get("alert_type")
+        reason = data.get("reason")
+        if ev == "SECURITY_ALERT":
+            if atype == "NODE_REVOKED":
+                revocation_alerts.append((d_id, reason))
+                logger.info(f"🚫 [LIVE DOCKER TELEMETRY] {d_id} ejected peer: {reason}")
+            elif atype == "REVOKED_PEER_REJECTED":
+                revoked_reject_alerts.append((d_id, reason))
+                logger.info(f"🛡️ [LIVE DOCKER TELEMETRY] {d_id} dropped revoked packet: {reason}")
+        elif ev == "FAILSAFE_ALERT":
+            failsafe_alerts.append((d_id, atype, reason))
+            logger.critical(f"🚨 [LIVE DOCKER FAILSAFE] {d_id} -> {atype}: {reason}")
+
+    transport.register_handler(TOPIC_REGISTRY, on_registry)
+    transport.register_handler(TOPIC_TELEMETRY, on_telemetry)
+    transport.connect()
+    time.sleep(2.0)
+
+    # Trigger GS to broadcast registry or announce replacement drone
+    gs = GroundStationNode()
+    transport.publish(TOPIC_REGISTRY, {"gs_public_key_hex": gs.public_key.hex()})
+
+    rep_signer = FalconSigner(512)
+    _, rep_pk = rep_signer.keygen()
+    rep_id = "DRONE_REPLACEMENT_99"
+    logger.info(f"🆕 [PHASE 1: DYNAMIC ONBOARDING] Announcing replacement node {rep_id} to {TOPIC_REGISTRY}...")
+    transport.publish(TOPIC_REGISTRY, {"drone_id": rep_id, "public_key_hex": rep_pk.hex()})
+    time.sleep(2.5)
+
+    if rep_id in assigned_shares_seen:
+        logger.info(f"   ✅ Ground Station dynamically issued share x={assigned_shares_seen[rep_id][0]} to {rep_id} (Zero key-reset!)")
+    else:
+        logger.info("   ℹ️ Note: Dynamic replacement share only issues when GS benchmark/share table is initialized.")
+
+    peers_list = sorted(p for p in discovered_peers if p != rep_id)
+    victim = peers_list[0] if (target_drone == "all" and peers_list) else (target_drone if target_drone != "all" else "DRONE_1")
+
+    logger.info(f"\n🚫 [PHASE 2: SIGNED NODE REVOCATION] Revoking captured node {victim}...")
+    notice, _ = gs.create_revocation_notice(victim, reason="CAPTURED_ENEMY_NODE")
+    transport.publish(TOPIC_REGISTRY, {"revocation_notice": notice.to_dict()})
+    time.sleep(2.0)
+
+    # Inject a spoofed approval from the revoked node to prove pre-verification rejection
+    spoof_app = ApprovalMessage(
+        command_id="cmd-post-revoke-check",
+        drone_id=victim,
+        timestamp=time.time(),
+        signature_hex="aa" * 64,
+    )
+    transport.publish(TOPIC_APPROVALS, spoof_app.to_dict())
+    time.sleep(2.0)
+
+    if collapse_quorum and len(peers_list) > 1:
+        logger.info("\n🚨 [PHASE 3: QUORUM COLLAPSE ATTRITION] Revoking remaining peers below ka/ks...")
+        for extra_peer in peers_list[1:]:
+            n_extra, _ = gs.create_revocation_notice(extra_peer, reason="BATTLE_ATTRITION")
+            transport.publish(TOPIC_REGISTRY, {"revocation_notice": n_extra.to_dict()})
+            time.sleep(0.3)
+        time.sleep(min(float(duration_sec), 5.0))
+
+    transport.disconnect()
+
+    logger.info("\n" + "=" * 70)
+    logger.info("📊 PART 2 CHURN & REVOCATION EVALUATION REPORT:")
+    logger.info(f"   - Replacement Share Issued ({rep_id}): {'YES' if rep_id in assigned_shares_seen else 'N/A'}")
+    logger.info(f"   - Live Revocation Alerts (NODE_REVOKED):     {len(revocation_alerts)}")
+    logger.info(f"   - Post-Revocation Drops (REVOKED_PEER):      {len(revoked_reject_alerts)}")
+    logger.info(f"   - Autonomous RTL Alerts (QUORUM_COLLAPSE):   {len(failsafe_alerts)}")
+    logger.info("=" * 70)
+    return len(revocation_alerts) > 0 and len(revoked_reject_alerts) > 0
 
 
 def main():
     parser = argparse.ArgumentParser(description="PQC Swarm Red-Team Adversary Simulator")
     parser.add_argument(
         "--mode",
-        choices=["eavesdrop", "wrong-key", "tamper", "replay", "rogue-gs", "geofence", "multi-sig", "demo"],
+        choices=["eavesdrop", "wrong-key", "tamper", "replay", "rogue-gs", "geofence", "multi-sig", "revoke", "churn", "demo"],
         default="demo",
         help="Adversary attack mode to simulate",
     )
@@ -981,6 +1169,10 @@ def main():
         run_geofence(args.broker, args.port, args.duration)
     elif args.mode == "multi-sig":
         run_multi_sig(args.broker, args.port, args.duration)
+    elif args.mode == "revoke":
+        run_churn(args.broker, args.port, args.duration, target_drone=args.target, collapse_quorum=False)
+    elif args.mode == "churn":
+        run_churn(args.broker, args.port, args.duration, target_drone=args.target, collapse_quorum=True)
 
 
 if __name__ == "__main__":

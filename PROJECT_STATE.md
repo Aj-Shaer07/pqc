@@ -158,12 +158,12 @@ To ensure strict mathematical and architectural uniformity across all documentat
   - [x] Multi-operator signature verification (enforces $m$-of-$n_{\text{gs}}$ signatures; evaluated against 1-of-3 sub-quorum, duplicate replay double-signing, hybrid forgery, and corrupted in-transit signatures).
   - [x] Empirical verification via unit tests (`test_swarm.py`), live Docker commands (`./docker_commands.sh attack geofence` and `attack multi-sig`), and 70-trial Red-Team battery.
   - [x] Publication figure generated: `paper/result/rogue_gs_and_safety_defense.png` (Airspace Map, CM4/Jetson/PC verification benchmarks, Threat Containment Scorecard).
-- [ ] **Dynamic Swarm Membership, Churn & Fail-Safe Handling (Part 2 Active)**:
+- [x] **Dynamic Swarm Membership, Churn & Fail-Safe Handling (Part 2 Completed)**:
   - [x] Local trust registry revocation infrastructure (`TrustRegistry.revoke_drone()`).
-  - [ ] Live network revocation: signed `RevocationNotice` broadcast over `swarm/registry` dropping captured/rogue nodes.
-  - [ ] Dynamic onboarding of replacement drones: evaluating existing secret polynomial $f(x)$ over $\mathbb{F}_{2^{521}-1}$ at fresh index $x = n_{\text{new}}$ without altering master key ($K_{\text{mission}}$).
-  - [ ] Swarm fault tolerance & heartbeat monitoring: active drones $\ge k_a \ge k_s \implies$ mission proceeds.
-  - [ ] Autonomous Return-to-Launch (RTL) fail-safe trigger when active drones $< k_a$ (authorization quorum lost) or $< k_s$ (reconstruction impossible), zeroizing ephemeral shares.
+  - [x] Live network revocation: signed `RevocationNotice` broadcast over `swarm/registry` ejecting captured/rogue nodes and dropping post-revocation packets prior to verification.
+  - [x] Dynamic onboarding of replacement drones: evaluating existing secret polynomial $f(x)$ over $\mathbb{F}_{2^{521}-1}$ at fresh index $x = n_{\text{new}}$ (`generate_replacement_share`) without altering master key ($K_{\text{mission}}$).
+  - [x] Swarm fault tolerance & heartbeat monitoring: active drones $\ge k_a \ge k_s \implies$ mission proceeds (`HeartbeatMessage`, `active_peer_count()`).
+  - [x] Autonomous Return-to-Launch (RTL) fail-safe trigger (`check_quorum_collapse()` / `trigger_failsafe_rtl()`) when active drones $< k_a$ or $< k_s$, zeroizing ephemeral shares and emitting `FAILSAFE_ALERT: QUORUM_COLLAPSE`.
 
 ---
 

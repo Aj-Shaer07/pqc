@@ -5,7 +5,8 @@ import secrets
 from typing import Any, Dict, Optional, Tuple, List
 from pqc_swarm.crypto.falcon import FalconSigner
 from pqc_swarm.crypto.aead import encrypt_payload
-from pqc_swarm.models.messages import CommandMessage
+from pqc_swarm.crypto.sss import generate_replacement_share
+from pqc_swarm.models.messages import CommandMessage, RevocationNotice
 
 
 class GroundStationNode:
@@ -101,3 +102,31 @@ class GroundStationNode:
         sign_time = time.perf_counter() - sign_start
         signed_cmd = unsigned_cmd.with_operator_signatures(signatures)
         return signed_cmd, sign_time
+
+    def create_revocation_notice(
+        self,
+        drone_id: str,
+        reason: str = "COMPROMISED_OR_ROGUE",
+        issuer_id: str = "GS_PRIMARY",
+    ) -> Tuple[RevocationNotice, float]:
+        """Issue a Falcon-512 signed RevocationNotice to eject a compromised drone."""
+        unsigned = RevocationNotice(
+            drone_id=drone_id,
+            reason=reason,
+            timestamp=time.time(),
+            nonce_hex=secrets.token_hex(8),
+            issuer_id=issuer_id,
+        )
+        sk = self.operators[issuer_id][0] if issuer_id in self.operators else self.private_key
+        start = time.perf_counter()
+        sig = self.signer.sign(sk, unsigned.digest())
+        elapsed = time.perf_counter() - start
+        return unsigned.with_signature(sig), elapsed
+
+    def issue_replacement_share(
+        self,
+        existing_shares: List[Tuple[int, int]],
+        new_x: int,
+    ) -> Tuple[int, int]:
+        """Evaluate existing Shamir polynomial at new_x to onboard a replacement drone with zero rekeying."""
+        return generate_replacement_share(existing_shares, new_x)

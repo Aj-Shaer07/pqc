@@ -51,14 +51,15 @@ All operations are automated through the unified controller script:
 | Command | Syntax | Description |
 | :--- | :--- | :--- |
 | **`build`** | `./docker_commands.sh build` | Compiles dependencies and builds the base `pqc-drone-swarm:latest` Docker image. |
-| **`test`** | `./docker_commands.sh test` | Runs the automated 24-test cryptographic, network, and multi-operator test battery inside an isolated container. |
+| **`test`** | `./docker_commands.sh test` | Runs the automated 28-test cryptographic, network, multi-operator, and churn test battery inside an isolated container. |
 | **`simulate`** | `./docker_commands.sh simulate [OPTIONS]` | Runs complete Phase 3.2 simulation across host CPU cores (Table 1 multi-scale sweep, Table 2 hardware tiers, Table 3 7-vector Red-Team attacks) and auto-exports `benchmark_results.csv` and `benchmark_results.json`. |
 | **`cluster-sweep`** | `./docker_commands.sh cluster-sweep [SCALES] [ROUNDS]` | Runs live multi-container cluster benchmark sweep across scales (n = 10..50) with clean teardown per scale, exporting directly to CSV and JSON. |
 | **`up`** | `./docker_commands.sh up [N] [MEM] [CPUS]` | Spawns the live swarm cluster with 1 Mosquitto Broker, 1 Ground Station, and N Drones with custom CPU/RAM limits. |
 | **`logs`** | `./docker_commands.sh logs` | Streams real-time decentralized consensus logs across all containers. |
-| **`attack`** | `./docker_commands.sh attack [MODE] [DUR] [TARGET]` | Injects Red-Team attack scenarios: `demo`, `eavesdrop`, `wrong-key`, `tamper`, `replay`, `rogue-gs`, `geofence`, or `multi-sig`. |
+| **`attack`** | `./docker_commands.sh attack [MODE] [DUR] [TARGET]` | Injects Red-Team & churn scenarios: `demo`, `eavesdrop`, `wrong-key`, `tamper`, `replay`, `rogue-gs`, `geofence`, `multi-sig`, `revoke`, or `churn`. |
 | **`attack geofence`** | `./docker_commands.sh attack geofence` | Injects out-of-bounds rogue waypoint commands; asserts drones autonomously reject via pre-voting signed AAD ingress filter. |
 | **`attack multi-sig`** | `./docker_commands.sh attack multi-sig` | Injects full matrix of multi-operator permutations (1-of-3 sub-quorum, duplicate replay, hybrid forgery, corrupted sig, 2-of-3 quorum) into live swarm. |
+| **`attack revoke` / `churn`** | `./docker_commands.sh attack churn` | Tests live signed `RevocationNotice`, zero-rekey replacement onboarding (`f(x_new)`), and autonomous `FAILSAFE_RTL` on quorum collapse. |
 | **`plot`** | `./docker_commands.sh plot` | Generates all 19 publication-quality comparative benchmark plots into `paper/result/`. |
 | **`sim-single`** | `./docker_commands.sh sim-single` | Runs a standalone benchmark simulation round (k=3, n=5) inside Docker. |
 | **`sim-all`** | `./docker_commands.sh sim-all [RUNS]` | Runs the full paper benchmark matrix across (3,5), (5,10), (10,20), (25,50). |
@@ -349,11 +350,15 @@ The empirical testing harness executes six active and passive attack scenarios a
 
 ---
 
-### 3.8 Part 2: Dynamic Swarm Membership & Churn Handling (Under Active Development)
+### 3.8 Part 2: Dynamic Swarm Membership & Churn Handling (`attack revoke` / `attack churn`)
+```bash
+./docker_commands.sh attack revoke 15 DRONE_2   # Eject compromised drone via signed RevocationNotice
+./docker_commands.sh attack churn 15            # Full churn flow: replacement onboarding + revocation + quorum-collapse RTL
+```
 Covers mid-mission swarm lifecycle management:
-1. **Cryptographic Node Revocation:** Broadcasts signed `RevocationNotice` to eject captured/rogue UAVs; drones drop revoked public keys and ignore future approvals/shares.
-2. **Dynamic Replacement Onboarding (Zero Key-Reset):** Provisions replacement drones mid-flight by evaluating existing secret polynomial $f(x)$ over $2^{521} - 1$ at fresh index $x = n_{\text{new}}$, without rekeying active drones.
-3. **Autonomous Return-to-Launch (RTL) on Quorum Collapse:** Peer heartbeat loop triggers autonomous RTL, zeroizing ephemeral shares when live active drones drop below $k_a$ or $k_s$.
+1. **Cryptographic Node Revocation:** Broadcasts Falcon-512 signed `RevocationNotice` over `swarm/registry`; drones eject the target node from `TrustRegistry` and drop future approvals/shares/heartbeats before signature verification.
+2. **Dynamic Replacement Onboarding (Zero Key-Reset):** Ground Station provisions replacement drones mid-flight by evaluating the existing secret polynomial $f(x)$ over $2^{521} - 1$ at fresh index $x = n_{\text{new}}$ (`generate_replacement_share`), without rekeying active drones.
+3. **Autonomous Return-to-Launch (RTL) on Quorum Collapse:** Peer heartbeat tracking triggers `FAILSAFE_RTL`, zeroizing ephemeral shares/keys and broadcasting `FAILSAFE_ALERT: QUORUM_COLLAPSE` when active drones drop below $k_a$ or $k_s$.
 
 ---
 
