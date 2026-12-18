@@ -350,7 +350,7 @@ The empirical testing harness executes six active and passive attack scenarios a
 
 ---
 
-### 3.8 Part 2: Dynamic Swarm Membership & Churn Handling (`attack revoke` / `attack churn`)
+### 3.8 Dynamic Swarm Membership & Churn Handling (`attack revoke` / `attack churn`)
 ```bash
 ./docker_commands.sh attack revoke 15 DRONE_2   # Eject compromised drone via signed RevocationNotice
 ./docker_commands.sh attack churn 15            # Full churn flow: replacement onboarding + revocation + quorum-collapse RTL

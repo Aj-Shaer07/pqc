@@ -153,12 +153,12 @@ To ensure strict mathematical and architectural uniformity across all documentat
   - [x] Hardware constraint scaling across microprocessor profiles (Raspberry Pi Zero, Pi 4, Jetson Nano).
   - [x] Red-Team adversarial attack resilience battery scorecard (50/50 attacks neutralized, 100% containment).
   - [x] All 18 high-resolution figures stored in `paper/result/`.
-- [x] **Rogue Ground Station Defense & Autonomous Safety Policies (Part 1 Completed)**:
+- [x] **Rogue Ground Station Defense & Autonomous Safety Policies (Completed)**:
   - [x] Autonomous safety policies & geofence checks (drones inspect signed AAD manifests before voting, dropping out-of-boundary commands).
   - [x] Multi-operator signature verification (enforces $m$-of-$n_{\text{gs}}$ signatures; evaluated against 1-of-3 sub-quorum, duplicate replay double-signing, hybrid forgery, and corrupted in-transit signatures).
   - [x] Empirical verification via unit tests (`test_swarm.py`), live Docker commands (`./docker_commands.sh attack geofence` and `attack multi-sig`), and 70-trial Red-Team battery.
   - [x] Publication figure generated: `paper/result/rogue_gs_and_safety_defense.png` (Airspace Map, CM4/Jetson/PC verification benchmarks, Threat Containment Scorecard).
-- [x] **Dynamic Swarm Membership, Churn & Fail-Safe Handling (Part 2 Completed)**:
+- [x] **Dynamic Swarm Membership, Churn & Fail-Safe Handling (Completed)**:
   - [x] Local trust registry revocation infrastructure (`TrustRegistry.revoke_drone()`).
   - [x] Live network revocation: signed `RevocationNotice` broadcast over `swarm/registry` ejecting captured/rogue nodes and dropping post-revocation packets prior to verification.
   - [x] Dynamic onboarding of replacement drones: evaluating existing secret polynomial $f(x)$ over $\mathbb{F}_{2^{521}-1}$ at fresh index $x = n_{\text{new}}$ (`generate_replacement_share`) without altering master key ($K_{\text{mission}}$).

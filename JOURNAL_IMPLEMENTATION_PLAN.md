@@ -602,7 +602,7 @@ To eliminate single-operator vulnerability and rogue ground station hijackings, 
 
 ---
 
-### 7.7 Part 2: Dynamic Swarm Membership, Churn & Fail-Safe Handling (Implemented & Live-Verified)
+### 7.7 Dynamic Swarm Membership, Churn & Fail-Safe Handling (Implemented & Live-Verified)
 
 Addresses battlefield node churn, attrition, and mid-flight fleet adjustments across both the core Python library (`pqc-drone-swarm/src/pqc_swarm/`) and live containerized daemons (`run_drone_node.py`, `run_ground_station.py`, `simulate_adversary.py`):
 1. **Cryptographic Node Revocation (Captured Node Ejection):**
