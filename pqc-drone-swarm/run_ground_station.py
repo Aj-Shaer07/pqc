@@ -203,8 +203,8 @@ def main():
             "action": action,
             "seq": command_seq,
             "waypoints": [
-                {"lat": 37.7749 + (command_seq * 0.001), "lon": -122.4194, "alt": 100},
-                {"lat": 37.7755, "lon": -122.4180 + (command_seq * 0.001), "alt": 120},
+                {"lat": 35.1000 + (command_seq * 0.001), "lon": 78.1000, "alt": 100},
+                {"lat": 35.2000, "lon": 78.2000 + (command_seq * 0.001), "alt": 120},
             ],
             "timestamp": now,
         }
@@ -243,17 +243,21 @@ def main():
             cid = data.get("command_id")
             if cid and active_command_id and cid == active_command_id:
                 round_approval_counts[cid] = round_approval_counts.get(cid, 0) + 1
-                wire_approval_bytes = max(wire_approval_bytes, len(json.dumps(data).encode("utf-8")))
+                if wire_approval_bytes == 0:
+                    wire_approval_bytes = len(json.dumps(data).encode("utf-8"))
 
         def on_share_wire(topic: str, data: Dict[str, Any]):
             nonlocal wire_share_bytes
             cid = data.get("command_id")
             if cid and active_command_id and cid == active_command_id:
                 round_share_counts[cid] = round_share_counts.get(cid, 0) + 1
-                wire_share_bytes = max(wire_share_bytes, len(json.dumps(data).encode("utf-8")))
+                if wire_share_bytes == 0:
+                    wire_share_bytes = len(json.dumps(data).encode("utf-8"))
 
         transport.register_handler(TOPIC_APPROVALS, on_approval_wire)
         transport.register_handler(TOPIC_SHARES, on_share_wire)
+        transport.subscribe(TOPIC_APPROVALS)
+        transport.subscribe(TOPIC_SHARES)
 
         for r in range(1, benchmark_rounds + 1):
             logger.info(f"\n--- [Round {r}/{benchmark_rounds}] Dispatching Mission Consensus ---")

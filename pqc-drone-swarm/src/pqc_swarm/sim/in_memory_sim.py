@@ -80,7 +80,7 @@ def run_decentralized_simulation(
             trust_registry.register_drone(drone.drone_id, drone.public_key)
             drones.append(drone)
 
-    payload = {"action": "NAVIGATE_WAYPOINT", "lat": 37.7749, "lon": -122.4194, "alt": 120}
+    payload = {"action": "NAVIGATE_WAYPOINT", "lat": 35.1500, "lon": 78.1500, "alt": 120}
     command, gs_sign_time = gs.create_command(payload, mission_key)
 
     # Wire size accounting
