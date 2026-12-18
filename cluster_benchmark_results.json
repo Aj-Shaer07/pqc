@@ -5,9 +5,7 @@
     "scales_tested": [
       10,
       20,
-      24,
       30,
-      35,
       40,
       50
     ],
@@ -18,38 +16,9 @@
       0.15,
       0.2
     ],
-    "runs_per_config": 1
+    "runs_per_config": 10
   },
   "table1_multi_scale_eval": [
-    {
-      "swarm_size_n": 10,
-      "profile_name": "Custom",
-      "approval_threshold_ka": 7,
-      "reconstruction_threshold_ks": 4,
-      "loss_rate": 0.0,
-      "loss_percent_str": "0%",
-      "jitter": "5-35ms",
-      "cpu_quota": 0.5,
-      "ram_limit": "256m",
-      "total_runs": 1,
-      "runs_accepted": 1,
-      "runs_rejected": 0,
-      "runs_dropped": 0,
-      "success_rate_percent": 100.0,
-      "consensus_mean_ms": 393.08,
-      "consensus_std_ms": 47.87,
-      "consensus_ci95_low_ms": 363.41,
-      "consensus_ci95_high_ms": 422.75,
-      "consensus_median_ms": 419.62,
-      "consensus_iqr_ms": 49.9,
-      "drone_verify_mean_ms": 13.4221,
-      "reconstruct_mean_ms": 0.0882,
-      "decrypt_mean_ms": 0.0538,
-      "wire_command_bytes": 1927,
-      "wire_approval_bytes": 1443,
-      "wire_encrypted_share_bytes": 1904,
-      "total_network_traffic_kb": 34.57
-    },
     {
       "swarm_size_n": 10,
       "profile_name": "Dual-Threshold Balanced",
