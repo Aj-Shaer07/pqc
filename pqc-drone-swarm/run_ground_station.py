@@ -23,8 +23,10 @@ logger = logging.getLogger("GroundStationDaemon")
 from pqc_swarm import GroundStationNode, generate_mission_key, generate_shares
 from pqc_swarm.networking import (
     SwarmMQTTTransport,
+    TOPIC_APPROVALS,
     TOPIC_COMMANDS,
     TOPIC_REGISTRY,
+    TOPIC_SHARES,
     TOPIC_TELEMETRY,
 )
 
@@ -226,12 +228,32 @@ def main():
         logger.info(f"   Profile: {profile_name} | Total Rounds: {benchmark_rounds}")
         logger.info("=" * 80)
 
-        all_consensus_latencies: List[float] = []
         all_drone_verify_times: List[float] = []
         all_reconstruct_times: List[float] = []
         all_decrypt_times: List[float] = []
         round_summaries: List[Dict[str, Any]] = []
         wire_command_bytes = 0
+        wire_approval_bytes = 0
+        wire_share_bytes = 0
+        round_approval_counts: Dict[str, int] = {}
+        round_share_counts: Dict[str, int] = {}
+
+        def on_approval_wire(topic: str, data: Dict[str, Any]):
+            nonlocal wire_approval_bytes
+            cid = data.get("command_id")
+            if cid and active_command_id and cid == active_command_id:
+                round_approval_counts[cid] = round_approval_counts.get(cid, 0) + 1
+                wire_approval_bytes = max(wire_approval_bytes, len(json.dumps(data).encode("utf-8")))
+
+        def on_share_wire(topic: str, data: Dict[str, Any]):
+            nonlocal wire_share_bytes
+            cid = data.get("command_id")
+            if cid and active_command_id and cid == active_command_id:
+                round_share_counts[cid] = round_share_counts.get(cid, 0) + 1
+                wire_share_bytes = max(wire_share_bytes, len(json.dumps(data).encode("utf-8")))
+
+        transport.register_handler(TOPIC_APPROVALS, on_approval_wire)
+        transport.register_handler(TOPIC_SHARES, on_share_wire)
 
         for r in range(1, benchmark_rounds + 1):
             logger.info(f"\n--- [Round {r}/{benchmark_rounds}] Dispatching Mission Consensus ---")
@@ -260,8 +282,6 @@ def main():
                     all_decrypt_times.append(m["decrypt_time_ms"])
 
             mean_lat = statistics.mean(round_lats) if round_lats else 0.0
-            if round_lats:
-                all_consensus_latencies.extend(round_lats)
 
             logger.info(
                 f"[GS] 🏁 Round {r} Finished: {acked_count}/{actual_n} ACKs received "
@@ -272,27 +292,32 @@ def main():
                 "success": is_success,
                 "acked_count": acked_count,
                 "mean_latency": mean_lat,
+                "approvals_sent": round_approval_counts.get(cmd.command_id, 0),
+                "shares_sent": round_share_counts.get(cmd.command_id, 0),
             })
             time.sleep(1.0)
 
-        # Aggregate Statistics Across Runs
+        # Aggregate Statistics Across Independent Rounds
         total_runs = benchmark_rounds
         runs_accepted = sum(1 for r in round_summaries if r["success"])
         runs_dropped = total_runs - runs_accepted
         success_rate_percent = (runs_accepted / total_runs * 100.0) if total_runs > 0 else 0.0
 
-        if all_consensus_latencies:
-            c_mean = round(statistics.mean(all_consensus_latencies), 2)
-            c_std = round(statistics.stdev(all_consensus_latencies), 2) if len(all_consensus_latencies) > 1 else 0.0
-            c_med = round(statistics.median(all_consensus_latencies), 2)
-            if len(all_consensus_latencies) > 1:
-                margin = 1.96 * (c_std / math.sqrt(len(all_consensus_latencies)))
+        round_consensus_means = [
+            r["mean_latency"] for r in round_summaries if r["success"] and r["mean_latency"] > 0.0
+        ]
+        if round_consensus_means:
+            c_mean = round(statistics.mean(round_consensus_means), 2)
+            c_std = round(statistics.stdev(round_consensus_means), 2) if len(round_consensus_means) > 1 else 0.0
+            c_med = round(statistics.median(round_consensus_means), 2)
+            if len(round_consensus_means) > 1:
+                margin = 1.96 * (c_std / math.sqrt(len(round_consensus_means)))
                 ci_low = round(max(0.0, c_mean - margin), 2)
                 ci_high = round(c_mean + margin, 2)
             else:
                 ci_low, ci_high = c_mean, c_mean
-            if len(all_consensus_latencies) >= 4:
-                sl = sorted(all_consensus_latencies)
+            if len(round_consensus_means) >= 4:
+                sl = sorted(round_consensus_means)
                 iqr = round(sl[(len(sl) * 3) // 4] - sl[len(sl) // 4], 2)
             else:
                 iqr = c_std
@@ -304,10 +329,16 @@ def main():
         dec_mean = round(statistics.mean(all_decrypt_times), 4) if all_decrypt_times else 0.02
 
         wire_cmd = wire_command_bytes or 1713
-        wire_app = 1443
-        wire_share = 1904
+        wire_app = wire_approval_bytes or 1443
+        wire_share = wire_share_bytes or 1904
         target_scale = expected_drones if expected_drones > 0 else actual_n
-        total_kb = round((wire_cmd + (target_scale * wire_app) + (target_scale * wire_share)) / 1024.0, 2)
+        avg_approvals = statistics.mean(r["approvals_sent"] for r in round_summaries) if round_summaries else target_scale
+        avg_shares = statistics.mean(r["shares_sent"] for r in round_summaries) if round_summaries else target_scale
+        fanout = max(0, target_scale - 1)
+        total_kb = round(
+            ((target_scale * wire_cmd) + (avg_approvals * fanout * wire_app) + (avg_shares * fanout * wire_share)) / 1024.0,
+            2,
+        )
 
         row_data = {
             "swarm_size_n": target_scale,
@@ -423,7 +454,7 @@ def main():
         print(f"Thresholds:           ka={approval_threshold} approvals, ks={reconstruct_threshold} shares")
         print(f"Packet Loss Rate:     {int(packet_loss_rate*100)}%")
         print(f"Success Rate:         {success_rate_percent:.1f}% ({runs_accepted}/{total_runs} rounds)")
-        print(f"Consensus Latency:    Mean: {c_mean:.2f} ms | Std: {c_std:.2f} ms | P95: {ci_high:.2f} ms")
+        print(f"Consensus Latency:    Mean: {c_mean:.2f} ms | Std: {c_std:.2f} ms | 95% CI: [{ci_low:.2f}, {ci_high:.2f}] ms")
         print(f"Crypto Breakdown:     Verify: {dv_mean:.2f} ms | SSS Recon: {recon_mean:.2f} ms | Decrypt: {dec_mean:.2f} ms")
         print(f"CSV Master Table:     {csv_path}")
         print(f"JSON Master Dump:     {json_path}")
