@@ -602,23 +602,28 @@ To eliminate single-operator vulnerability and rogue ground station hijackings, 
 
 ---
 
-### 7.7 Part 2: Dynamic Swarm Membership, Churn & Fail-Safe Handling (Active Roadmap)
+### 7.7 Part 2: Dynamic Swarm Membership, Churn & Fail-Safe Handling (Implemented & Live-Verified)
 
-Addresses battlefield node churn, attrition, and mid-flight fleet adjustments:
+Addresses battlefield node churn, attrition, and mid-flight fleet adjustments across both the core Python library (`pqc-drone-swarm/src/pqc_swarm/`) and live containerized daemons (`run_drone_node.py`, `run_ground_station.py`, `simulate_adversary.py`):
 1. **Cryptographic Node Revocation (Captured Node Ejection):**
-   - Ground Station or consensus quorum issues a signed `RevocationNotice` specifying target `drone_id`.
-   - Every active node invokes `TrustRegistry.revoke_drone()`, dropping the target node's public key from the trust table.
-   - All subsequent approvals, shares, or telemetry from that node are rejected at network ingress prior to cryptographic verification.
+   - Ground Station or consensus quorum issues a Falcon-512 signed `RevocationNotice` specifying target `drone_id` over `swarm/registry`.
+   - Every active node verifies the notice and invokes `TrustRegistry.revoke_drone()`, permanently dropping the target node's public key from the trust table and emitting a `NODE_REVOKED` telemetry alert (while a revoked node self-detects ejection and triggers `SELF_REVOKED` RTL).
+   - All subsequent approvals or shares from that node are rejected at network ingress (`REVOKED_PEER_REJECTED`) **prior to** Falcon-512 signature verification, neutralizing captured key extraction.
 2. **Dynamic Replacement Onboarding (Zero Key-Reset):**
-   - When a replacement drone joins mid-mission, the Ground Station evaluates the existing secret Shamir polynomial $f(x)$ over the Mersenne prime field $\mathbb{F}_{2^{521}-1}$ at a fresh index $x = n_{\text{new}}$:
+   - When a replacement drone joins mid-mission via `swarm/registry`, the Ground Station evaluates the existing secret Shamir polynomial $f(x)$ over the Mersenne prime field $\mathbb{F}_{2^{521}-1}$ at a fresh index $x = n_{\text{new}}$ via `generate_replacement_share()`:
      $$y_{\text{new}} = f(n_{\text{new}}) \pmod{2^{521} - 1}$$
-   - The share $(n_{\text{new}}, y_{\text{new}})$ is encrypted under the replacement drone's Falcon/AEAD key and transmitted.
-   - The root mission key $K_{\text{mission}} = f(0)$ remains completely unchanged, avoiding network-wide rekeying.
+   - The share $(n_{\text{new}}, y_{\text{new}})$ is encrypted under the replacement drone's AEAD/lattice channel and transmitted without changing $K_{\text{mission}} = f(0)$ or rekeying existing drones.
 3. **Autonomous Return-to-Launch (RTL) on Quorum Collapse:**
-   - Companion computers monitor active peer heartbeat acknowledgments.
-   - If active unrevoked node count drops below $n_{\text{active}} < k_a$ (voting quorum impossible) or $n_{\text{active}} < k_s$ (reconstruction impossible), nodes autonomously execute `FAILSAFE_RTL`:
-     - Abort pending mission waypoints.
-     - Zeroize ephemeral in-memory Shamir shares and mission keys.
-     - Broadcast `FAILSAFE_ALERT: QUORUM_COLLAPSE` and initiate safe in-place hover or autonomous RTL.
+   - Companion computers track active peer `HeartbeatMessage` acknowledgments and remaining unrevoked nodes.
+   - If active unrevoked node count drops below $n_{\text{active}} < k_a$ (voting quorum impossible) or $n_{\text{active}} < k_s$ (reconstruction impossible), `trigger_failsafe_rtl()` aborts pending mission execution, zeroizes ephemeral in-memory Shamir shares and mission keys, and broadcasts `FAILSAFE_ALERT: QUORUM_COLLAPSE` over `swarm/telemetry`.
+
+#### Empirical Live Docker Cluster Verification (5 Drone Containers + Ground Station + Mosquitto)
+
+Executed live across isolated Docker containers (`pqc-drone-1`..`5`, `pqc_ground_station`, `pqc_mqtt_broker`) with $k_a = 3, k_s = 3$ via `./docker_commands.sh attack revoke 15 DRONE_2` and `./docker_commands.sh attack churn 15`:
+
+| Evaluation Run | Target / Scenario | Replacement Onboarding (Zero Key-Reset) | Live Revocation Alerts (`NODE_REVOKED`) | Pre-Verification Drops (`REVOKED_PEER`) | Autonomous RTL Alerts (`QUORUM_COLLAPSE`) |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Run 1 (`attack revoke`)** | Captured `DRONE_2` (`DRONE_d36ce978`) | **YES** (`DRONE_REP_5b90`, share `x=4`) | **5 / 5 containers** | **4 / 4 surviving peers** | **1** (`SELF_REVOKED` on target) |
+| **Run 2 (`attack churn`)** | Captured `DRONE_1432997a` + 3 `BATTLE_ATTRITION` revocations | **YES** (`DRONE_REP_e034`, share `x=7`) | **20** (5 + 3×5 across attrition) | **4 / 4 surviving peers** | **13** (incl. `active=2 < required (ka=3, ks=3)` on surviving peers `DRONE_db92146c`, `DRONE_c4879793`) |
 
 

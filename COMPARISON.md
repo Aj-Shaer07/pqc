@@ -218,3 +218,31 @@ Measured with real Linux cgroup `--memory` and `--cpus` limits enforced across `
 | **5. Forged Ground Station Key** | 10/10 (100%) | 10/10 (100%) | 10/10 (100%) |
 | **6. Rogue GS Geofence Violation** | 10/10 (100%) | 10/10 (100%) | 10/10 (100%) |
 | **7. Multi-Operator Authorization** | 10/10 (1-of-2) | 10/10 (Permutations & Attacks) | 10/10 (Permutations & Attacks) |
+
+---
+
+## 7. Standalone 8-Battery Adversary Suite & Live Part 2 Validation (`8/8` Passed)
+
+### 7.1 In-Memory 8-Battery Security & Churn Verification (`simulate_adversary.py --mode demo`)
+
+All **8/8 Red-Team & Part 2 Churn Batteries** passed with **100.0% cryptographic containment** (`52s` runtime):
+
+| Battery Test | Defense Verified | Observed Result |
+| :--- | :--- | :--- |
+| **1. Passive Wire Sniffing** | ChaCha20-Poly1305 AEAD wire confidentiality | **PASSED** (`0` coords leaked; Shannon entropy `6.9572–6.9839 / 8.0000`) |
+| **2. Rogue Drone (Wrong Key)** | Mesh AEAD tag authentication | **PASSED** (`DRONE_1`–`3` rejected with decryption/AEAD failure) |
+| **3. Active MitM Tampering** | Falcon-512 peer signature verification | **PASSED** (Tampered shares rejected across peers) |
+| **4. Anti-Replay Protection** | `AntiReplayFilter` nonce deduplication | **PASSED** (`SHARE:cmd-replay:DRONE_1` replay blocked) |
+| **5. Forged Ground Station Key** | Pinned Ground Station public key check | **PASSED** (`DRONE_1`–`3` rejected forged GS signature) |
+| **6. Autonomous Geofence Policy** | Signed AAD spatial/altitude bounds | **PASSED** (In-bounds `35.1, 78.2, 80m` authorized; `42.85, 85.12, 350m` blocked) |
+| **7. Multi-Operator `m`-of-`n` Auth** | Distinct pinned operator Falcon-512 quorum | **PASSED** (`2-of-2` authorized; sub-quorum `1-of-2`, duplicate key replay, hybrid forgery, and corrupted sig rejected) |
+| **8. Part 2 Churn & Fail-Safe RTL** | Signed `RevocationNotice`, `f(6)` onboarding, `FAILSAFE_RTL` | **PASSED** (`DRONE_3` ejected; `DRONE_6` onboarded at `x=6` with `0` active nodes rekeyed; `active=1 < required (ka=4, ks=3)` zeroized shares) |
+
+### 7.2 Live Multi-Container Docker Part 2 Validation (`ka = 3, ks = 3`)
+
+Verified across 5 real drone containers (`pqc-drone-1`..`5`), `pqc_ground_station`, and `pqc_mqtt_broker`:
+
+| Live Command | Replacement Onboarding (Zero Key-Reset) | Live Revocation Alerts (`NODE_REVOKED`) | Pre-Verification Drops (`REVOKED_PEER`) | Autonomous RTL Alerts (`QUORUM_COLLAPSE`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`./docker_commands.sh attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_5b90`, share `x=4`) | **5 / 5 containers** | **4 / 4 surviving peers** | **1** (`SELF_REVOKED` on target) |
+| **`./docker_commands.sh attack churn 15`** | **YES** (`DRONE_REP_e034`, share `x=7`) | **20** (`5` + `3x5` attrition) | **4 / 4 surviving peers** | **13** (incl. `active=2 < required (ka=3, ks=3)` on `DRONE_db92146c`, `DRONE_c4879793`) |
