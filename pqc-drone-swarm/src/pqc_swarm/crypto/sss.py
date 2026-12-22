@@ -1,5 +1,7 @@
 """Shamir's Secret Sharing over finite field GF(PRIME) using CSPRNG."""
 
+import hashlib
+import hmac
 import secrets
 from typing import List, Tuple
 
@@ -16,6 +18,28 @@ def validate_share(share: Tuple[int, int], prime: int = PRIME) -> bool:
         return False
     # x must be in [1, prime - 1] (x=0 exposes secret), y in [0, prime - 1]
     return 1 <= x < prime and 0 <= y < prime
+
+
+def compute_share_commitment(share: Tuple[int, int], drone_id: str = "") -> str:
+    """Compute a quantum-safe SHA-256 commitment over (drone_id, x, y) against Byzantine corruption."""
+    if not validate_share(share):
+        raise ValueError(f"Cannot commit invalid share coordinate: {share}.")
+    x, y = share
+    material = f"SHARE_COMMIT:{drone_id}:{x}:{y}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
+
+
+def verify_share_commitment(
+    share: Tuple[int, int], commitment_hex: str, drone_id: str = ""
+) -> bool:
+    """Verify a share coordinate matches its registered SHA-256 commitment in constant time."""
+    if not commitment_hex or not validate_share(share):
+        return False
+    try:
+        expected = compute_share_commitment(share, drone_id=drone_id)
+        return hmac.compare_digest(expected, str(commitment_hex))
+    except Exception:
+        return False
 
 
 def evaluate_polynomial(x: int, coefficients: List[int], prime: int = PRIME) -> int:

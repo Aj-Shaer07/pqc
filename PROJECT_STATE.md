@@ -164,7 +164,7 @@ To ensure strict mathematical and architectural uniformity across all documentat
   - [x] Dynamic onboarding of replacement drones: evaluating existing secret polynomial $f(x)$ over $\mathbb{F}_{2^{521}-1}$ at fresh index $x = n_{\text{new}}$ (`generate_replacement_share`) without altering master key ($K_{\text{mission}}$).
   - [x] Swarm fault tolerance & heartbeat monitoring: active drones $\ge k_a \ge k_s \implies$ mission proceeds (`HeartbeatMessage`, `active_peer_count()`).
   - [x] Autonomous Return-to-Launch (RTL) fail-safe trigger (`check_quorum_collapse()` / `trigger_failsafe_rtl()`) when active drones $< k_a$ or $< k_s$, zeroizing ephemeral shares and emitting `FAILSAFE_ALERT: QUORUM_COLLAPSE`.
-  - [x] Pairwise `ChaCha20-Poly1305` encrypted registry share provisioning (`derive_drone_link_key`, `encrypt_share_for_drone` / `receive_encrypted_share`), HMAC-SHA256 GS/operator key-proof pinning (`verify_gs_key_proof`), and Falcon-512 signed post-revocation `mesh_key` rotation (`RevocationNotice.rekey_envelopes`), verified across `30/30` unit tests (`test_swarm.py`) and `8/8` adversary batteries (`simulate_adversary.py --mode demo`).
+  - [x] Pairwise `ChaCha20-Poly1305` encrypted registry share provisioning (`derive_drone_link_key`, `encrypt_share_for_drone` / `receive_encrypted_share`), HMAC-SHA256 GS/operator key-proof pinning (`verify_gs_key_proof`), Falcon-512 signed post-revocation `mesh_key` rotation (`RevocationNotice.rekey_envelopes`), $m$-of-$n_{\text{gs}}$ multi-operator `RevocationNotice` enforcement, Haversine `max_radius_meters` geofence bound, and Byzantine share `SHA-256` commitment + subset retry fallback, verified across `33/33` unit tests (`test_swarm.py`) and `8/8` adversary batteries (`simulate_adversary.py --mode demo`).
 
 ---
 
@@ -189,5 +189,5 @@ To ensure strict mathematical and architectural uniformity across all documentat
   - [ ] Quantum bit-security quantification for Falcon-512 (Core-SVP hardness via BKZ-2.0 lattice reduction simulation).
 - [ ] **Collusion & Byzantine Fault Tolerance Analysis**:
   - [ ] Formal collusion resilience proof for $c < k_s$ compromised drone nodes.
-  - [ ] **Byzantine Share Corruption**: Defense and detection when malicious nodes broadcast corrupted Shamir shares $(x, y')$ to attempt denial-of-reconstruction.
+  - [x] **Byzantine Share Corruption**: Implemented quantum-safe `SHA-256` share commitments (`compute_share_commitment` / `verify_share_commitment`) verified at `receive_share()` ingress plus bounded `ks`-subset retry fallback inside `execute_command()` (`test_byzantine_share_corruption_commitment_and_subset_retry`).
   - [ ] **Swarm Drop-out & Split-Brain**: Rapid dropping of $n - k_a + 1$ nodes (breaking authorization quorum) and $n - k_s + 1$ nodes (breaking reconstruction quorum) to verify autonomous abort and RTL fail-safe.

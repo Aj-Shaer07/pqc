@@ -942,6 +942,124 @@ class TestPQCDroneSwarm(unittest.TestCase):
         self.assertTrue(drones[1].receive_share(post_share))
         self.assertEqual(drones[1].execute_command(cmd.command_id), {"action": "PATROL", "lat": 35.1, "lon": 78.1, "alt": 80})
 
+    def test_multi_operator_revocation_notice(self):
+        """Verify m-of-n operator quorum enforcement on RevocationNotice when min_gs_signatures > 1."""
+        registry = TrustRegistry(min_gs_signatures=2)
+        gs = GroundStationNode()
+        _, pk_cmd = gs.operators["OP_COMMANDER"]
+        _, pk_saf = gs.add_operator("OP_SAFETY")
+        _, pk_tac = gs.add_operator("OP_TACTICAL")
+        registry.register_gs_operator("OP_COMMANDER", pk_cmd)
+        registry.register_gs_operator("OP_SAFETY", pk_saf)
+        registry.register_gs_operator("OP_TACTICAL", pk_tac)
+
+        d1 = DroneNode("DRONE_1", (1, 100), threshold=2, trust_registry=registry)
+
+        # Single-key & 1-of-3 sub-quorum revocations must be rejected
+        single_rev, _ = gs.create_revocation_notice("DRONE_3", reason="ROGUE")
+        self.assertFalse(d1.process_revocation_notice(single_rev)[0])
+        self.assertIn("Multi-operator authorization required", d1.last_rejection_reason)
+
+        sub_rev, _ = gs.create_revocation_notice("DRONE_3", reason="ROGUE", operator_ids=["OP_COMMANDER"])
+        self.assertFalse(d1.process_revocation_notice(sub_rev)[0])
+        self.assertIn("Insufficient GS operator signatures", d1.last_rejection_reason)
+
+        # Duplicate replay from same operator ([OP_COMMANDER, OP_COMMANDER]) must be rejected
+        dup_rev = sub_rev.with_operator_signatures([sub_rev.gs_signatures[0], sub_rev.gs_signatures[0]])
+        self.assertFalse(d1.process_revocation_notice(dup_rev)[0])
+        self.assertIn("1/2", d1.last_rejection_reason)
+
+        # Complete 2-of-3 revocation (OP_COMMANDER + OP_TACTICAL) succeeds
+        valid_rev, _ = gs.create_revocation_notice("DRONE_3", reason="ROGUE", operator_ids=["OP_COMMANDER", "OP_TACTICAL"])
+        self.assertTrue(d1.process_revocation_notice(valid_rev)[0])
+        self.assertTrue(registry.is_revoked("DRONE_3"))
+
+    def test_geofence_max_radius_meters(self):
+        """Verify circular max_radius_meters constraint around home coordinates in pre-vote & post-decrypt."""
+        registry = TrustRegistry()
+        gs = GroundStationNode()
+        registry.set_gs_public_key(gs.public_key)
+
+        mission_key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(mission_key, "big"), threshold=2, num_shares=2)
+        bounds = {
+            "lat_min": 34.0, "lat_max": 36.0,
+            "lon_min": 77.0, "lon_max": 79.0,
+            "alt_max_m": 150.0,
+            "home_lat": 35.0, "home_lon": 78.0,
+            "max_radius_meters": 1000.0,
+        }
+        d1 = DroneNode("DRONE_1", shares[0], approval_threshold=2, reconstruct_threshold=2, trust_registry=registry, geofence_bounds=bounds)
+        d2 = DroneNode("DRONE_2", shares[1], approval_threshold=2, reconstruct_threshold=2, trust_registry=registry, geofence_bounds=bounds)
+        registry.register_drone("DRONE_1", d1.public_key)
+        registry.register_drone("DRONE_2", d2.public_key)
+
+        # Inside 1000m radius (~570m from (35.0, 78.0)) -> approved
+        safe_wp = {"action": "PATROL", "lat": 35.004, "lon": 78.004, "alt": 80.0}
+        safe_cmd, _ = gs.create_command(safe_wp, mission_key, aad=json.dumps(safe_wp, sort_keys=True).encode())
+        self.assertTrue(d1.verify_gs_command(safe_cmd)[0])
+
+        # Inside lat/lon box (34..36, 77..79) BUT > 2800m away -> rejected on radius
+        far_wp = {"action": "DRIFT", "lat": 35.02, "lon": 78.02, "alt": 80.0}
+        far_cmd, _ = gs.create_command(far_wp, mission_key, aad=json.dumps(far_wp, sort_keys=True).encode())
+        self.assertFalse(d1.verify_gs_command(far_cmd)[0])
+        self.assertIn("exceeds max radius", d1.last_rejection_reason)
+
+    def test_byzantine_share_corruption_commitment_and_subset_retry(self):
+        """Verify SHA-256 commitment rejection and subset retry fallback against corrupted peer shares."""
+        registry = TrustRegistry()
+        gs = GroundStationNode()
+        registry.set_gs_public_key(gs.public_key)
+
+        mesh_key = generate_mission_key()
+        mission_key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(mission_key, "big"), threshold=3, num_shares=5)
+        payload = {"action": "SUPPLY_DROP", "lat": 35.1, "lon": 78.1, "alt": 80}
+
+        drones = [
+            DroneNode(f"DRONE_{i+1}", shares[i], approval_threshold=3, reconstruct_threshold=3, trust_registry=registry, mesh_key=mesh_key)
+            for i in range(5)
+        ]
+        for d in drones:
+            registry.register_drone(d.drone_id, d.public_key)
+
+        # Layer A: With SHA-256 share commitments registered, corrupted share from trusted DRONE_2 is blocked at ingress
+        commitments = gs.compute_share_commitments({f"DRONE_{i+1}": shares[i] for i in range(5)})
+        registry.set_share_commitments(commitments)
+
+        cmd1, _ = gs.create_command(payload, mission_key)
+        for d in drones:
+            self.assertTrue(d.verify_gs_command(cmd1)[0])
+        # Corrupt DRONE_2's internal share value before signing it honestly
+        drones[1].share = (shares[1][0], (shares[1][1] + 999999) % PRIME)
+        bad_share_msg = drones[1].provide_share(cmd1.command_id)
+        self.assertFalse(drones[0].receive_share(bad_share_msg))
+        self.assertIn("Byzantine share commitment mismatch", drones[0].last_rejection_reason)
+
+        # Layer B: Even WITHOUT commitments configured, subset retry recovers using honest shares if > ks arrive
+        reg_open = TrustRegistry()
+        reg_open.set_gs_public_key(gs.public_key)
+        open_drones = [
+            DroneNode(f"OPEN_{i+1}", shares[i], approval_threshold=3, reconstruct_threshold=3, trust_registry=reg_open, mesh_key=mesh_key)
+            for i in range(5)
+        ]
+        for d in open_drones:
+            reg_open.register_drone(d.drone_id, d.public_key)
+
+        cmd2, _ = gs.create_command(payload, mission_key)
+        for d in open_drones:
+            self.assertTrue(d.verify_gs_command(cmd2)[0])
+        apps2 = [d.create_approval(cmd2.command_id)[0] for d in open_drones]
+        for a in apps2[1:]:
+            self.assertTrue(open_drones[0].process_peer_approval(a)[0])
+
+        # Corrupt OPEN_2's share FIRST so collected_shares[:3] would fail without subset retry
+        open_drones[1].share = (shares[1][0], (shares[1][1] + 123456) % PRIME)
+        for d in (open_drones[1], open_drones[2], open_drones[3], open_drones[4]):
+            sh_msg = d.provide_share(cmd2.command_id)
+            self.assertTrue(open_drones[0].receive_share(sh_msg))
+        self.assertEqual(open_drones[0].execute_command(cmd2.command_id), payload)
+
 
 if __name__ == "__main__":
     unittest.main()

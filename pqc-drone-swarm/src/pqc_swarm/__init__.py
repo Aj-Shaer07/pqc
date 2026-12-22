@@ -24,6 +24,8 @@ from pqc_swarm.crypto.sss import (
     generate_shares,
     generate_replacement_share,
     reconstruct_secret,
+    compute_share_commitment,
+    verify_share_commitment,
     PRIME,
 )
 from pqc_swarm.crypto.aead import (
@@ -55,6 +57,8 @@ __all__ = [
     "generate_shares",
     "generate_replacement_share",
     "reconstruct_secret",
+    "compute_share_commitment",
+    "verify_share_commitment",
     "PRIME",
     "generate_mission_key",
     "encrypt_payload",

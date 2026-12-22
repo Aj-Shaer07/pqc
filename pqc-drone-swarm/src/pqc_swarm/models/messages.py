@@ -241,6 +241,7 @@ class RevocationNotice:
     issuer_id: str = "GS_PRIMARY"
     signature_hex: str = ""
     rekey_envelopes: Optional[Dict[str, Dict[str, str]]] = None
+    gs_signatures: Optional[Tuple[Tuple[str, str], ...]] = None
 
     def canonical_signing_bytes(self) -> bytes:
         data = {
@@ -268,10 +269,22 @@ class RevocationNotice:
         }
         if self.rekey_envelopes:
             payload["rekey_envelopes"] = self.rekey_envelopes
+        if self.gs_signatures:
+            payload["gs_signatures"] = [
+                {"operator_id": op, "signature_hex": sig}
+                for op, sig in self.gs_signatures
+            ]
         return payload
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RevocationNotice":
+        raw_sigs = data.get("gs_signatures")
+        parsed_sigs = None
+        if raw_sigs:
+            parsed_sigs = tuple(
+                (item["operator_id"], item["signature_hex"])
+                for item in raw_sigs
+            )
         return cls(
             drone_id=data["drone_id"],
             reason=data.get("reason", "COMPROMISED"),
@@ -280,6 +293,7 @@ class RevocationNotice:
             issuer_id=data.get("issuer_id", "GS_PRIMARY"),
             signature_hex=data.get("signature_hex", ""),
             rekey_envelopes=data.get("rekey_envelopes"),
+            gs_signatures=parsed_sigs,
         )
 
     def with_signature(self, signature_bytes: bytes) -> "RevocationNotice":
@@ -291,6 +305,25 @@ class RevocationNotice:
             issuer_id=self.issuer_id,
             signature_hex=signature_bytes.hex(),
             rekey_envelopes=self.rekey_envelopes,
+            gs_signatures=self.gs_signatures,
+        )
+
+    def with_operator_signatures(self, signatures: Sequence[Tuple[str, Any]]) -> "RevocationNotice":
+        """Attach m-of-n operator signatures to a RevocationNotice (accepts bytes or hex string)."""
+        def _to_hex(val: Any) -> str:
+            return val.hex() if isinstance(val, (bytes, bytearray)) else str(val)
+
+        sigs_tuple = tuple((op_id, _to_hex(sig)) for op_id, sig in signatures)
+        primary_sig = _to_hex(signatures[0][1]) if signatures else self.signature_hex
+        return RevocationNotice(
+            drone_id=self.drone_id,
+            reason=self.reason,
+            timestamp=self.timestamp,
+            nonce_hex=self.nonce_hex,
+            issuer_id=self.issuer_id,
+            signature_hex=primary_sig,
+            rekey_envelopes=self.rekey_envelopes,
+            gs_signatures=sigs_tuple,
         )
 
 

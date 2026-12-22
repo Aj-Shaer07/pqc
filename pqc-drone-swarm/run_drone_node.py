@@ -84,11 +84,18 @@ def main():
     lon_min = float(os.getenv("GEOFENCE_LON_MIN", "77.0"))
     lon_max = float(os.getenv("GEOFENCE_LON_MAX", "79.0"))
     alt_max = float(os.getenv("GEOFENCE_ALT_MAX", "150.0"))
-    geofence_bounds = {
+    geofence_bounds: Dict[str, float] = {
         "lat_min": lat_min, "lat_max": lat_max,
         "lon_min": lon_min, "lon_max": lon_max,
         "alt_max_m": alt_max,
     }
+    max_radius_env = os.getenv("GEOFENCE_MAX_RADIUS_M")
+    home_lat_env = os.getenv("GEOFENCE_HOME_LAT")
+    home_lon_env = os.getenv("GEOFENCE_HOME_LON")
+    if max_radius_env and home_lat_env and home_lon_env:
+        geofence_bounds["max_radius_meters"] = float(max_radius_env)
+        geofence_bounds["home_lat"] = float(home_lat_env)
+        geofence_bounds["home_lon"] = float(home_lon_env)
 
     # Initialize Drone with dummy share initially; encrypted share provided via GS registry
     node_index = abs(hash(drone_id)) % 1000 + 1
@@ -217,6 +224,13 @@ def main():
                         pass
             if synced_count > 0:
                 logger.info(f"[{drone_id}] 🤝 Synchronized {synced_count} peer drone(s) from cluster registry.")
+
+        # Synchronize SHA-256 share commitments against Byzantine share corruption
+        if "share_commitments" in data:
+            try:
+                trust_registry.set_share_commitments(data["share_commitments"])
+            except Exception:
+                pass
 
         # Peer drone announcing its public key directly
         peer_id = data.get("drone_id")

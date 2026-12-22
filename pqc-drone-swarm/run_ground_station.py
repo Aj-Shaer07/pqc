@@ -116,8 +116,10 @@ def main():
             if d_id not in gs.drone_link_keys:
                 gs.register_drone_link_key(d_id, derive_drone_link_key(provision_secret, d_id))
             encrypted_shares[d_id] = gs.encrypt_share_for_drone(d_id, (int(share[0]), int(share[1])))
+        share_commitments = gs.compute_share_commitments(assigned_shares) if assigned_shares else {}
         transport.publish(TOPIC_REGISTRY, {
             "encrypted_shares": encrypted_shares,
+            "share_commitments": share_commitments,
             "gs_public_key_hex": gs.public_key.hex(),
             "gs_key_proof": gs_key_proof,
             "peer_registry": dict(registered_drones),

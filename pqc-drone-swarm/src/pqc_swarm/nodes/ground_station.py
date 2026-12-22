@@ -5,7 +5,7 @@ import secrets
 from typing import Any, Dict, Optional, Tuple, List
 from pqc_swarm.crypto.falcon import FalconSigner
 from pqc_swarm.crypto.aead import encrypt_payload, generate_mission_key
-from pqc_swarm.crypto.sss import generate_replacement_share
+from pqc_swarm.crypto.sss import compute_share_commitment, generate_replacement_share
 from pqc_swarm.models.messages import CommandMessage, RevocationNotice
 
 
@@ -124,6 +124,15 @@ class GroundStationNode:
         signed_cmd = unsigned_cmd.with_operator_signatures(signatures)
         return signed_cmd, sign_time
 
+    def compute_share_commitments(
+        self, shares_by_drone: Dict[str, Tuple[int, int]]
+    ) -> Dict[str, str]:
+        """Compute quantum-safe SHA-256 commitments per drone ID to defeat Byzantine share corruption."""
+        return {
+            d_id: compute_share_commitment((int(share[0]), int(share[1])), drone_id=d_id)
+            for d_id, share in shares_by_drone.items()
+        }
+
     def create_revocation_notice(
         self,
         drone_id: str,
@@ -131,11 +140,12 @@ class GroundStationNode:
         issuer_id: str = "GS_PRIMARY",
         new_mesh_key: Optional[bytes] = None,
         active_drone_ids: Optional[List[str]] = None,
+        operator_ids: Optional[List[str]] = None,
     ) -> Tuple[RevocationNotice, float]:
         """
         Issue a Falcon-512 signed RevocationNotice to eject a compromised drone.
-        When ``new_mesh_key`` is supplied, individually encrypts the rotated mesh key
-        with ChaCha20-Poly1305 for each remaining drone holding a registered link key.
+        Supports ``operator_ids`` for m-of-n multi-operator quorum authorization and
+        ``new_mesh_key`` for pairwise ChaCha20-Poly1305 mesh rekeying.
         """
         nonce_hex = secrets.token_hex(8)
         rekey_envelopes: Optional[Dict[str, Dict[str, str]]] = None
@@ -167,8 +177,16 @@ class GroundStationNode:
             issuer_id=issuer_id,
             rekey_envelopes=rekey_envelopes,
         )
-        sk = self.operators[issuer_id][0] if issuer_id in self.operators else self.private_key
         start = time.perf_counter()
+        if operator_ids is not None:
+            signatures: List[Tuple[str, bytes]] = []
+            for op_id in operator_ids:
+                if op_id in self.operators:
+                    signatures.append((op_id, self.signer.sign(self.operators[op_id][0], unsigned.digest())))
+            elapsed = time.perf_counter() - start
+            return unsigned.with_operator_signatures(signatures), elapsed
+
+        sk = self.operators[issuer_id][0] if issuer_id in self.operators else self.private_key
         sig = self.signer.sign(sk, unsigned.digest())
         elapsed = time.perf_counter() - start
         return unsigned.with_signature(sig), elapsed
