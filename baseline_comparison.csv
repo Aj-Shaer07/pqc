@@ -1,0 +1,46 @@
+Section,Scheme,Parameter_or_Scale,Metric_1_Mean,Metric_2_Mean,Metric_3_Mean,Payload_or_Wire_Bytes,Extra_Bytes_or_Throughput,Security_or_Notes
+Signature_Primitive,Ed25519 (C),iters=200,0.0318,0.0545,0.0904,32,64.0,quantum_bits=0 (Broken (Shor))
+Signature_Primitive,ECDSA-P256 (C),iters=200,0.0248,0.0509,0.0712,65,70.97,quantum_bits=0 (Broken (Shor))
+Signature_Primitive,RSA-2048 (C),iters=40,39.8549,30.6023,0.045,294,256.0,quantum_bits=0 (Broken (Shor))
+Signature_Primitive,Falcon-512 (Native C),iters=200,5.0083,0.1785,0.0377,897,655.33,quantum_bits=114 (NIST Level 1)
+Signature_Primitive,ML-DSA-44 (Native C),iters=200,0.0276,0.0705,0.026,1312,2420.0,quantum_bits=128 (NIST Level 2)
+Signature_Primitive,Falcon-512 (falcon_py),iters=40,2548.5741,17.8437,3.5266,896,666.0,quantum_bits=114 (NIST Level 1)
+AEAD_Stream,ChaCha20-Poly1305,bytes=64,2.477,2.445,24.64,64,24.96,encrypt_us / decrypt_us / MBps
+AEAD_Stream,AES-256-GCM,bytes=64,2.332,2.302,26.17,64,26.51,encrypt_us / decrypt_us / MBps
+AEAD_Stream,ChaCha20-Poly1305,bytes=256,2.552,2.576,95.68,256,94.79,encrypt_us / decrypt_us / MBps
+AEAD_Stream,AES-256-GCM,bytes=256,2.379,2.368,102.61,256,103.11,encrypt_us / decrypt_us / MBps
+AEAD_Stream,ChaCha20-Poly1305,bytes=1024,2.858,2.875,341.67,1024,339.71,encrypt_us / decrypt_us / MBps
+AEAD_Stream,AES-256-GCM,bytes=1024,2.546,2.552,383.56,1024,382.61,encrypt_us / decrypt_us / MBps
+AEAD_Stream,ChaCha20-Poly1305,bytes=4096,4.018,4.018,972.28,4096,972.24,encrypt_us / decrypt_us / MBps
+AEAD_Stream,AES-256-GCM,bytes=4096,3.226,3.23,1210.92,4096,1209.43,encrypt_us / decrypt_us / MBps
+Swarm_Consensus,Ed25519 (C),n=10,61.011,2.913,58.098,497,88072,ok=100.0% wifi_mtu=True
+Swarm_Consensus,Ed25519 (C),n=20,68.797,3.381,65.416,497,363885,ok=100.0% wifi_mtu=True
+Swarm_Consensus,Ed25519 (C),n=30,56.283,4.213,52.07,497,821614,ok=100.0% wifi_mtu=True
+Swarm_Consensus,Ed25519 (C),n=40,58.297,5.376,52.921,497,1470574,ok=100.0% wifi_mtu=True
+Swarm_Consensus,Ed25519 (C),n=50,75.285,6.682,68.603,497,2289062,ok=100.0% wifi_mtu=True
+Swarm_Consensus,ECDSA-P256 (C),n=10,60.514,2.998,57.516,511,89754,ok=100.0% wifi_mtu=True
+Swarm_Consensus,ECDSA-P256 (C),n=20,59.889,3.008,56.881,511,373925,ok=100.0% wifi_mtu=True
+Swarm_Consensus,ECDSA-P256 (C),n=30,69.906,3.884,66.022,511,847525,ok=100.0% wifi_mtu=True
+Swarm_Consensus,ECDSA-P256 (C),n=40,63.44,4.775,58.664,511,1515477,ok=100.0% wifi_mtu=True
+Swarm_Consensus,ECDSA-P256 (C),n=50,60.208,5.785,54.424,512,2362826,ok=100.0% wifi_mtu=True
+Swarm_Consensus,RSA-2048 (C),n=10,96.166,64.181,31.985,881,159561,ok=100.0% wifi_mtu=True
+Swarm_Consensus,RSA-2048 (C),n=20,90.358,63.087,27.272,881,647380,ok=100.0% wifi_mtu=True
+Swarm_Consensus,RSA-2048 (C),n=30,105.116,66.489,38.627,881,1483633,ok=100.0% wifi_mtu=True
+Swarm_Consensus,RSA-2048 (C),n=40,87.383,65.024,22.36,881,2650116,ok=100.0% wifi_mtu=True
+Swarm_Consensus,RSA-2048 (C),n=50,98.659,65.312,33.346,881,4154513,ok=100.0% wifi_mtu=True
+Swarm_Consensus,Falcon-512 (Native C),n=10,53.467,1.901,51.565,1679,308456,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (Native C),n=20,67.815,2.266,65.55,1675,1256306,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (Native C),n=30,67.259,2.63,64.629,1677,2876418,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (Native C),n=40,66.137,3.125,63.012,1681,5074169,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (Native C),n=50,7.866,3.792,68.074,1681,8002239,ok=100.0% wifi_mtu=False
+Swarm_Consensus,ML-DSA-44 (Native C),n=10,67.181,2.019,65.162,5208,934851,ok=100.0% wifi_mtu=False
+Swarm_Consensus,ML-DSA-44 (Native C),n=20,63.347,1.962,61.384,5209,3966521,ok=100.0% wifi_mtu=False
+Swarm_Consensus,ML-DSA-44 (Native C),n=30,59.494,2.197,57.297,5209,9013540,ok=100.0% wifi_mtu=False
+Swarm_Consensus,ML-DSA-44 (Native C),n=40,61.65,2.608,59.042,5209,15908949,ok=100.0% wifi_mtu=False
+Swarm_Consensus,ML-DSA-44 (Native C),n=50,59.386,3.134,56.252,5209,25089186,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (falcon_py),n=10,110.621,79.872,30.749,1701,312981,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (falcon_py),n=20,160.56,118.599,41.962,1701,1272755,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (falcon_py),n=30,210.55,158.348,52.202,1701,2894932,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (falcon_py),n=40,234.268,200.28,33.988,1701,5204012,ok=100.0% wifi_mtu=False
+Swarm_Consensus,Falcon-512 (falcon_py),n=50,283.084,243.983,39.101,1701,8164028,ok=100.0% wifi_mtu=False
+1

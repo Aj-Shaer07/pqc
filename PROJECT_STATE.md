@@ -167,11 +167,11 @@ To ensure strict mathematical and architectural uniformity across all documentat
 
 ---
 
-## 🔬 Phase 4: Formal Security Verification, Robustness & Comparative Analysis (UPCOMING ⏳)
-- [ ] **Comparative Baseline Analysis**:
-  - [ ] Falcon-512 vs. Classical Baselines (ECDSA-P256, RSA-2048) in signing time, verify time, public key size, signature size, and quantum bit-security.
-  - [ ] ChaCha20-Poly1305 vs. AES-256-GCM under streaming UAV payloads.
-  - [ ] Proposed PQC threshold architecture vs. recent drone swarm command authorization schemes (centralized PKI, multi-sig, PBFT).
+## 🔬 Phase 4: Formal Security Verification, Robustness & Comparative Analysis (IN PROGRESS 🔄)
+- [x] **Comparative Baseline Analysis**:
+  - [x] Falcon-512 (Native C + `falcon_py`) vs. Classical Baselines (`ECDSA-P256`, `Ed25519`, `RSA-2048`) & `ML-DSA-44` in keygen/sign/verify latency, key/signature size, swarm wire bandwidth (`n=10..50`), and quantum bit-security (`pqc-drone-swarm/benchmark_baselines.py` -> `baseline_comparison.json` / `.csv`).
+  - [x] ChaCha20-Poly1305 vs. AES-256-GCM under streaming UAV payloads (`64 B`–`4,096 B`).
+  - [x] Proposed PQC threshold architecture vs. recent drone swarm command authorization schemes (centralized PKI, classical multi-sig, PBFT) exported to `baseline_comparison.json`.
 - [ ] **Formal Asymptotic Complexity Analysis**:
   - [ ] Formulate analytical Big-$O$ complexity table (Computational & Communication) for Key Generation, Signing, Verification, SSS Evaluation (Horner's rule), and Lagrange Reconstruction in terms of $n$, $k_a$, and $k_s$.
 - [ ] **Mathematical Verification (BAN Logic)**:

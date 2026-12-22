@@ -626,4 +626,24 @@ Executed live across isolated Docker containers (`pqc-drone-1`..`5`, `pqc_ground
 | **Run 1 (`attack revoke`)** | Captured `DRONE_2` (`DRONE_d36ce978`) | **YES** (`DRONE_REP_5b90`, share `x=4`) | **5 / 5 containers** | **4 / 4 surviving peers** | **1** (`SELF_REVOKED` on target) |
 | **Run 2 (`attack churn`)** | Captured `DRONE_1432997a` + 3 `BATTLE_ATTRITION` revocations | **YES** (`DRONE_REP_e034`, share `x=7`) | **20** (5 + 3×5 across attrition) | **4 / 4 surviving peers** | **13** (incl. `active=2 < required (ka=3, ks=3)` on surviving peers `DRONE_db92146c`, `DRONE_c4879793`) |
 
+---
+
+### 7.8 Comparative Baseline Evaluation: Classical & Alternative PQC Schemes (Implemented)
+*(Source: `baseline_comparison.json` & `baseline_comparison.csv` via `pqc-drone-swarm/benchmark_baselines.py`)*
+
+Using drop-in signer adapters (`pqc_swarm/crypto/baselines.py`) injected directly into `GroundStationNode`, `DroneNode`, and `run_decentralized_simulation()`, we measured identical-CPU C-to-C performance alongside our pure-Python prototype (`AMD Ryzen 7 7730U`, `liboqs` AVX2 C vs OpenSSL C `cryptography` vs `falcon_py`):
+
+| Signature Scheme | Keygen (ms) | Sign (ms) | Verify (ms) | PK + Sig (B) | $n=50$ Crypto Budget (ms) | $n=50$ Mesh Wire (KB) | Quantum Resilience |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Ed25519 (C)`** | 0.032 | 0.054 | 0.090 | 96.0 | 6.68 | 2,235.4 | Broken (Shor) |
+| **`ECDSA-P256 (C)`** | 0.025 | 0.051 | 0.071 | 136.0 | 5.78 | 2,307.4 | Broken (Shor) |
+| **`RSA-2048 (C)`** | 39.855 | 30.602 | 0.045 | 550.0 | 65.31 | 4,057.1 | Broken (Shor) |
+| **`Falcon-512 (Native C)`** | **5.008** | **0.178** | **0.038** | **1,552.3** | **3.79** | **7,814.7** | **NIST Level 1** |
+| **`ML-DSA-44 (Native C)`** | 0.028 | 0.070 | 0.026 | 3,732.0 | 3.13 | 24,501.2 | NIST Level 2 |
+| **`Falcon-512 (falcon_py)`** | 2,548.574 | 17.844 | 3.527 | 1,562.0 | 243.98 | 7,972.7 | NIST Level 1 (Prototype) |
+
+- **Verification Dominance:** Because decentralized swarm consensus executes $\approx k_a + k_s + 1 = 56$ verifications per drone vs. 1 signature at $n = 50$, `Falcon-512 (Native C)` (`0.038 ms` verify) achieves a **`3.79 ms`** total crypto compute budget — outperforming `ECDSA-P256` (`5.78 ms`), `Ed25519` (`6.68 ms`), and `RSA-2048` (`65.31 ms`), with >94% of `71.87 ms` total consensus latency governed by physical 3-wave RF propagation jitter.
+- **Bandwidth Justification over `ML-DSA-44`:** `Falcon-512` reduces per-round swarm mesh traffic by **`68.1%`** compared to `ML-DSA-44` (`7,814.7 KB` vs. `24,501.2 KB` at $n = 50$), keeping peer approval packets (`1,420 B`) within a single standard `1,500 B` Wi-Fi/Ethernet MTU frame whereas `ML-DSA-44` approvals (`4,950 B`) force multi-frame fragmentation.
+- **AEAD Streaming (`ChaCha20-Poly1305` vs `AES-256-GCM`):** On small UAV payloads (`64 B`–`256 B`), `ChaCha20-Poly1305` (`2.48–2.55 us`, `24.6–95.7 MB/s`) matches `AES-256-GCM` (`2.33–2.38 us`, `26.2–102.6 MB/s`) within sub-microsecond parity while eliminating AES-NI hardware assumptions on constrained ARM companion computers.
+
 

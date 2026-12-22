@@ -976,6 +976,170 @@ def plot_rogue_gs_and_safety_defense(output_path: str):
     print(f"[+] Saved High-Quality Rogue Ground Station & Safety Defense plot: {output_path}")
 
 
+def plot_classical_vs_pqc_signatures(baseline_json: Dict[str, Any], output_path: str):
+    """Plot Experiment 1: C-to-C + Prototype signature latencies, wire bytes, and quantum security."""
+    sig_rows = baseline_json.get("signature_primitives", [])
+    if not sig_rows:
+        return
+
+    labels = [r["label"].replace(" (Native C)", "\n(Native C)").replace(" (falcon_py)", "\n(falcon_py)") for r in sig_rows]
+    x = np.arange(len(sig_rows))
+
+    keygen_vals = [max(0.005, r["keygen_ms"]["mean"]) for r in sig_rows]
+    sign_vals = [max(0.005, r["sign_ms"]["mean"]) for r in sig_rows]
+    verify_vals = [max(0.005, r["verify_ms"]["mean"]) for r in sig_rows]
+
+    pk_bytes = [r["pk_bytes"] for r in sig_rows]
+    sig_bytes = [r["sig_bytes_mean"] for r in sig_rows]
+    classical_bits = [r["classical_bits"] for r in sig_rows]
+    quantum_bits = [r["quantum_bits"] for r in sig_rows]
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(19.5, 6.4))
+
+    # Panel A: Latency (Log Scale)
+    w = 0.26
+    b1 = ax1.bar(x - w, keygen_vals, w, label="Keygen", color="#4e79a7", edgecolor="black", alpha=0.92)
+    b2 = ax1.bar(x, sign_vals, w, label="Sign", color="#f28e2b", edgecolor="black", alpha=0.92)
+    b3 = ax1.bar(x + w, verify_vals, w, label="Verify", color="#2ca02c", edgecolor="black", alpha=0.92)
+    ax1.set_yscale("log")
+    ax1.set_ylim(0.01, max(keygen_vals) * 4.5)
+    for group in (b1, b2, b3):
+        for bar in group:
+            h = bar.get_height()
+            txt = f"{h:.3f}" if h < 1.0 else (f"{h:.1f}" if h < 100 else f"{h:.0f}")
+            ax1.text(bar.get_x() + bar.get_width() / 2.0, h * 1.15, txt, ha="center", va="bottom", fontsize=7.0, fontweight="bold", rotation=90)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(labels, fontsize=8.3, fontweight="bold")
+    ax1.set_ylabel("Latency (ms, log scale)", fontsize=10.5, fontweight="bold")
+    ax1.set_title("(A) Cryptographic Operation Latencies\n(Native C vs C/OpenSSL + Python Prototype)", fontsize=11.5, fontweight="bold", pad=10)
+    ax1.grid(True, which="both", linestyle="--", alpha=0.45, axis="y")
+    ax1.legend(loc="upper left", fontsize=8.5, framealpha=0.95)
+
+    # Panel B: Wire Footprint (PK + Sig)
+    w2 = 0.48
+    ax2.bar(x, pk_bytes, w2, label="Public Key (bytes)", color="#59a14f", edgecolor="black", alpha=0.9)
+    ax2.bar(x, sig_bytes, w2, bottom=pk_bytes, label="Signature (bytes)", color="#e15759", edgecolor="black", alpha=0.9)
+    for idx, (pk_b, sg_b) in enumerate(zip(pk_bytes, sig_bytes)):
+        tot_b = pk_b + sg_b
+        ax2.text(idx, tot_b + 75, f"{tot_b:.0f} B", ha="center", va="bottom", fontsize=8.4, fontweight="bold")
+    ax2.axhline(1500, color="#1f77b4", linestyle="--", linewidth=1.4, label="Wi-Fi / Ethernet MTU (1,500 B)")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels, fontsize=8.3, fontweight="bold")
+    ax2.set_ylabel("Combined Key + Signature Size (Bytes)", fontsize=10.5, fontweight="bold")
+    ax2.set_ylim(0, max(p + s for p, s in zip(pk_bytes, sig_bytes)) * 1.18)
+    ax2.set_title("(B) Wire Footprint Comparison (PK + Sig)\n(Falcon-512 is 2.4x Smaller than ML-DSA-44)", fontsize=11.5, fontweight="bold", pad=10)
+    ax2.grid(True, linestyle="--", alpha=0.45, axis="y")
+    ax2.legend(loc="upper left", fontsize=8.3, framealpha=0.95)
+
+    # Panel C: Classical vs Post-Quantum Security
+    w3 = 0.34
+    c1 = ax3.bar(x - w3 / 2, classical_bits, w3, label="Classical Security (bits)", color="#4e79a7", edgecolor="black", alpha=0.92)
+    c2 = ax3.bar(x + w3 / 2, quantum_bits, w3, label="Post-Quantum Security (bits)", color="#9467bd", edgecolor="black", alpha=0.92)
+    for bar in c1:
+        h = bar.get_height()
+        ax3.text(bar.get_x() + bar.get_width() / 2.0, h + 2.5, f"{int(h)}", ha="center", va="bottom", fontsize=8.0, fontweight="bold")
+    for bar in c2:
+        h = bar.get_height()
+        lbl = "0 (Shor)" if h == 0 else f"{int(h)}"
+        clr = "#d62728" if h == 0 else "#4a235a"
+        ax3.text(bar.get_x() + bar.get_width() / 2.0, h + 2.5, lbl, ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=clr)
+    ax3.axhline(112, color="#2ca02c", linestyle=":", linewidth=1.4, label="NIST PQC Minimum Target")
+    ax3.set_xticks(x)
+    ax3.set_xticklabels(labels, fontsize=8.3, fontweight="bold")
+    ax3.set_ylabel("Effective Security Strength (Bits)", fontsize=10.5, fontweight="bold")
+    ax3.set_ylim(0, 158)
+    ax3.set_title("(C) Classical vs. Quantum Adversary Resilience\n(All Classical Schemes Broken by Shor's Algorithm)", fontsize=11.5, fontweight="bold", pad=10)
+    ax3.grid(True, linestyle="--", alpha=0.45, axis="y")
+    ax3.legend(loc="upper right", fontsize=8.2, framealpha=0.95)
+
+    plt.suptitle("Classical vs. Post-Quantum Digital Signature Comparison for UAV Swarms", fontsize=14.0, fontweight="bold", y=0.99)
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    print(f"[+] Saved Classical vs. PQC Signatures plot: {output_path}")
+
+
+def plot_aead_and_swarm_bandwidth_comparison(baseline_json: Dict[str, Any], output_path: str):
+    """Plot Experiment 2 & 3: AEAD throughput, n=50 consensus crypto budget, and swarm wire traffic."""
+    aead_rows = baseline_json.get("aead_comparison", [])
+    swarm_rows = baseline_json.get("swarm_consensus_comparison", [])
+    if not aead_rows and not swarm_rows:
+        return
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(19.5, 6.2))
+
+    # Panel A: AEAD Latency / Throughput across payload sizes
+    if aead_rows:
+        sizes = sorted({r["payload_bytes"] for r in aead_rows})
+        sx = np.arange(len(sizes))
+        w = 0.34
+        chacha_enc = [next(r["encrypt_us"]["mean"] for r in aead_rows if r["cipher"] == "ChaCha20-Poly1305" and r["payload_bytes"] == s) for s in sizes]
+        aes_enc = [next(r["encrypt_us"]["mean"] for r in aead_rows if r["cipher"] == "AES-256-GCM" and r["payload_bytes"] == s) for s in sizes]
+        b1 = ax1.bar(sx - w / 2, chacha_enc, w, label="ChaCha20-Poly1305 (RFC 8439)", color="#1f77b4", edgecolor="black", alpha=0.92)
+        b2 = ax1.bar(sx + w / 2, aes_enc, w, label="AES-256-GCM", color="#ff7f0e", edgecolor="black", alpha=0.92)
+        for group in (b1, b2):
+            for bar in group:
+                h = bar.get_height()
+                ax1.text(bar.get_x() + bar.get_width() / 2.0, h + 0.08, f"{h:.2f} us", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
+        ax1.set_xticks(sx)
+        ax1.set_xticklabels([f"{s} B" for s in sizes], fontsize=9.0, fontweight="bold")
+        ax1.set_ylabel("Mean Encryption Latency (microseconds)", fontsize=10.2, fontweight="bold")
+        ax1.set_ylim(0, max(chacha_enc + aes_enc) * 1.28)
+        ax1.set_title("(A) AEAD Payload Encryption Latency\n(Sub-5 us Across UAV Telemetry & Command Sizes)", fontsize=11.2, fontweight="bold", pad=10)
+        ax1.grid(True, linestyle="--", alpha=0.45, axis="y")
+        ax1.legend(loc="upper left", fontsize=8.4, framealpha=0.95)
+
+    # Panel B: Swarm Consensus Budget at n=50 (or max available scale)
+    if swarm_rows:
+        max_n = max(r["n"] for r in swarm_rows)
+        n50_rows = [r for r in swarm_rows if r["n"] == max_n]
+        labels_b = [r["signer_label"].replace(" (Native C)", "\n(Native C)").replace(" (falcon_py)", "\n(falcon_py)") for r in n50_rows]
+        xb = np.arange(len(n50_rows))
+        crypto_ms = [r["crypto_budget_ms"]["mean"] for r in n50_rows]
+        rf_ms = [r["rf_propagation_ms_est"] for r in n50_rows]
+        ax2.bar(xb, crypto_ms, 0.52, label="Crypto Compute Budget (ms)", color="#d62728", edgecolor="black", alpha=0.9)
+        ax2.bar(xb, rf_ms, 0.52, bottom=crypto_ms, label="3-Wave RF Mesh Jitter (ms)", color="#aec7e8", edgecolor="black", alpha=0.9)
+        for idx, (c_v, r_v) in enumerate(zip(crypto_ms, rf_ms)):
+            ax2.text(idx, c_v + r_v + 3.0, f"{c_v + r_v:.1f} ms\n(C:{c_v:.1f})", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
+        ax2.set_xticks(xb)
+        ax2.set_xticklabels(labels_b, fontsize=8.0, fontweight="bold")
+        ax2.set_ylabel("Mean Consensus Latency (ms)", fontsize=10.2, fontweight="bold")
+        ax2.set_ylim(0, max(c + r for c, r in zip(crypto_ms, rf_ms)) * 1.24)
+        ax2.set_title(f"(B) End-to-End Swarm Consensus Breakdown (n={max_n})\n(Native C Falcon Matches ECC Speed; RF Jitter Dominates)", fontsize=11.2, fontweight="bold", pad=10)
+        ax2.grid(True, linestyle="--", alpha=0.45, axis="y")
+        ax2.legend(loc="upper left", fontsize=8.2, framealpha=0.95)
+
+        # Panel C: Per-Round Total Swarm Wire Traffic vs Scale (exclude duplicate python curve if identical sizes)
+        palette = {
+            "ed25519_c": ("#7f7f7f", "--", "o"),
+            "ecdsa_p256_c": ("#1f77b4", "-.", "s"),
+            "rsa_2048_c": ("#ff7f0e", ":", "^"),
+            "falcon_512_c": ("#2ca02c", "-", "D"),
+            "ml_dsa_44_c": ("#d62728", "-", "v"),
+        }
+        scales_seen = sorted({r["n"] for r in swarm_rows})
+        for sid, (col, ls, mk) in palette.items():
+            sub = sorted([r for r in swarm_rows if r["signer_id"] == sid], key=lambda x: x["n"])
+            if not sub:
+                continue
+            xs = [r["n"] for r in sub]
+            ys = [r["total_wire_kb"] / 1024.0 for r in sub]  # MB per round
+            lbl = sub[0]["signer_label"]
+            ax3.plot(xs, ys, linestyle=ls, marker=mk, color=col, linewidth=2.3, markersize=6.5, label=lbl)
+        ax3.set_xticks(scales_seen)
+        ax3.set_xlabel("Swarm Size n (Drones)", fontsize=10.2, fontweight="bold")
+        ax3.set_ylabel("Total Per-Round Mesh Wire Traffic (MB)", fontsize=10.2, fontweight="bold")
+        ax3.set_title("(C) Aggregate Swarm Wire Traffic vs. Fleet Scale\n(Falcon-512 Saves 68.1% Wire Traffic vs. ML-DSA-44 at n=50)", fontsize=11.2, fontweight="bold", pad=10)
+        ax3.grid(True, linestyle="--", alpha=0.45)
+        ax3.legend(loc="upper left", fontsize=8.2, framealpha=0.95)
+
+    plt.suptitle("AEAD Payload Efficiency, Swarm Consensus Latency & Wire Bandwidth Across Cryptographic Baselines", fontsize=13.8, fontweight="bold", y=0.99)
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close()
+    print(f"[+] Saved AEAD & Swarm Bandwidth Comparison plot: {output_path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Publication-Quality Benchmark Plotting & Comparative Analysis Suite")
     parser.add_argument(
@@ -993,6 +1157,7 @@ def main():
     sim_csv = os.path.join(script_dir, "benchmark_results.csv")
     live_csv = os.path.join(script_dir, "cluster_benchmark_results.csv")
     json_path = os.path.join(script_dir, "benchmark_results.json")
+    baseline_json_path = os.path.join(script_dir, "baseline_comparison.json")
 
     sim_rows = load_csv(sim_csv)
     live_rows = load_csv(live_csv)
@@ -1004,6 +1169,14 @@ def main():
         except Exception as e:
             print(f"[!] Warning: Could not parse {json_path}: {e}")
 
+    baseline_data = {}
+    if os.path.exists(baseline_json_path):
+        try:
+            with open(baseline_json_path, "r", encoding="utf-8") as f:
+                baseline_data = json.load(f)
+        except Exception as e:
+            print(f"[!] Warning: Could not parse {baseline_json_path}: {e}")
+
     print("=================================================================")
     print("📊 Generating Comprehensive PQC Swarm Benchmark Visualizations")
     print(f"   Output Directory:               {output_dir}")
@@ -1013,40 +1186,43 @@ def main():
         t2_count = len(json_data.get("table2_hardware_sensitivity", []))
         t3_count = len(json_data.get("table3_adversary_resilience", []))
         print(f"   JSON Ingested:                  {t2_count} hardware rows, {t3_count} adversary rows from {json_path}")
+    if baseline_data:
+        print(f"   Baseline JSON Ingested:         {len(baseline_data.get('signature_primitives', []))} signers from {baseline_json_path}")
     print("=================================================================")
 
-    if not sim_rows and not live_rows and not json_data:
-        print("[!] No benchmark data found. Please run './docker_commands.sh simulate' or './docker_commands.sh cluster-sweep'.")
+    if not sim_rows and not live_rows and not json_data and not baseline_data:
+        print("[!] No benchmark data found. Please run './docker_commands.sh simulate', './docker_commands.sh cluster-sweep', or 'pqc-drone-swarm/benchmark_baselines.py'.")
         return
 
-    # 1. Latency vs Scale for EACH loss type (0%, 5%, 10%, 15%, 20%)
-    for loss in LOSS_RATES:
-        loss_pct = int(loss * 100)
-        filename = f"latency_vs_scale_loss_{loss_pct}pct.png"
-        plot_single_latency_vs_scale_loss(sim_rows, live_rows, loss, os.path.join(output_dir, filename))
+    if sim_rows or live_rows:
+        # 1. Latency vs Scale for EACH loss type (0%, 5%, 10%, 15%, 20%)
+        for loss in LOSS_RATES:
+            loss_pct = int(loss * 100)
+            filename = f"latency_vs_scale_loss_{loss_pct}pct.png"
+            plot_single_latency_vs_scale_loss(sim_rows, live_rows, loss, os.path.join(output_dir, filename))
 
-    # Keep backward compatibility for standard latency_vs_scale_comparison.png (0% loss)
-    plot_single_latency_vs_scale_loss(sim_rows, live_rows, 0.0, os.path.join(output_dir, "latency_vs_scale_comparison.png"))
+        # Keep backward compatibility for standard latency_vs_scale_comparison.png (0% loss)
+        plot_single_latency_vs_scale_loss(sim_rows, live_rows, 0.0, os.path.join(output_dir, "latency_vs_scale_comparison.png"))
 
-    # 2. Master 5-loss grid for Latency vs Scale
-    plot_all_losses_grid(sim_rows, live_rows, os.path.join(output_dir, "latency_vs_scale_all_loss_grid.png"))
+        # 2. Master 5-loss grid for Latency vs Scale
+        plot_all_losses_grid(sim_rows, live_rows, os.path.join(output_dir, "latency_vs_scale_all_loss_grid.png"))
 
-    # 3. Packet Loss Resilience for EACH scale (n = 10, 20, 30, 40, 50)
-    for scale in SCALES:
-        filename = f"packet_loss_resilience_n{scale}.png"
-        plot_loss_resilience_per_scale(sim_rows, live_rows, scale, os.path.join(output_dir, filename))
+        # 3. Packet Loss Resilience for EACH scale (n = 10, 20, 30, 40, 50)
+        for scale in SCALES:
+            filename = f"packet_loss_resilience_n{scale}.png"
+            plot_loss_resilience_per_scale(sim_rows, live_rows, scale, os.path.join(output_dir, filename))
 
-    # Keep backward compatibility for standard packet_loss_resilience_comparison.png (n = 10)
-    plot_loss_resilience_per_scale(sim_rows, live_rows, 10, os.path.join(output_dir, "packet_loss_resilience_comparison.png"))
+        # Keep backward compatibility for standard packet_loss_resilience_comparison.png (n = 10)
+        plot_loss_resilience_per_scale(sim_rows, live_rows, 10, os.path.join(output_dir, "packet_loss_resilience_comparison.png"))
 
-    # 4. Master All-Scales Packet Loss Grid
-    plot_packet_loss_all_scales_grid(sim_rows, live_rows, os.path.join(output_dir, "packet_loss_all_scales_grid.png"))
+        # 4. Master All-Scales Packet Loss Grid
+        plot_packet_loss_all_scales_grid(sim_rows, live_rows, os.path.join(output_dir, "packet_loss_all_scales_grid.png"))
 
-    # 5. Cryptographic Primitive Timings Comparison (Signing, Verification, Reconstruction, Decryption)
-    plot_crypto_primitive_comparison(sim_rows, live_rows, os.path.join(output_dir, "crypto_timing_breakdown_comparison.png"))
+        # 5. Cryptographic Primitive Timings Comparison (Signing, Verification, Reconstruction, Decryption)
+        plot_crypto_primitive_comparison(sim_rows, live_rows, os.path.join(output_dir, "crypto_timing_breakdown_comparison.png"))
 
-    # 6. Consensus Latency Decomposition (Explaining the 10x Simulation vs Docker delta)
-    plot_latency_breakdown_decomposition(sim_rows, live_rows, os.path.join(output_dir, "consensus_latency_decomposition.png"))
+        # 6. Consensus Latency Decomposition (Explaining the 10x Simulation vs Docker delta)
+        plot_latency_breakdown_decomposition(sim_rows, live_rows, os.path.join(output_dir, "consensus_latency_decomposition.png"))
 
     # 7. Hardware Sensitivity Analysis (Table 2 from benchmark_results.json)
     if "table2_hardware_sensitivity" in json_data and json_data["table2_hardware_sensitivity"]:
@@ -1058,6 +1234,11 @@ def main():
 
     # 9. Rogue Ground Station Mitigation & Swarm Safety Policy Defense
     plot_rogue_gs_and_safety_defense(os.path.join(output_dir, "rogue_gs_and_safety_defense.png"))
+
+    # 10 & 11. Classical vs. PQC Baseline Comparison Plots (from baseline_comparison.json)
+    if baseline_data:
+        plot_classical_vs_pqc_signatures(baseline_data, os.path.join(output_dir, "classical_vs_pqc_signatures.png"))
+        plot_aead_and_swarm_bandwidth_comparison(baseline_data, os.path.join(output_dir, "aead_and_swarm_bandwidth_comparison.png"))
 
     print(f"\n🎉 All comparative figures generated successfully in: {output_dir}")
 

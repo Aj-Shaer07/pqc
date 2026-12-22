@@ -24,6 +24,7 @@ def run_decentralized_simulation(
     profile_name: str = "Standard",
     cached_drones: Optional[List[DroneNode]] = None,
     cached_gs: Optional[GroundStationNode] = None,
+    signer: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Executes a fully decentralized in-memory round with:
@@ -51,7 +52,7 @@ def run_decentralized_simulation(
     if cached_gs is not None:
         gs = cached_gs
     else:
-        gs = GroundStationNode()
+        gs = GroundStationNode(signer=signer)
 
     # Initialize or reuse persistent drone nodes (avoiding redundant Falcon keygen per trial)
     if cached_drones is not None and len(cached_drones) >= n:
@@ -76,6 +77,7 @@ def run_decentralized_simulation(
                 reconstruct_threshold=eff_ks,
                 trust_registry=trust_registry,
                 mesh_key=mesh_key,
+                signer=signer,
             )
             trust_registry.register_drone(drone.drone_id, drone.public_key)
             drones.append(drone)
