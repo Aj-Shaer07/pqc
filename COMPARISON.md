@@ -249,44 +249,45 @@ Verified across 5 real drone containers (`pqc-drone-1`..`5`), `pqc_ground_statio
 
 ---
 
-## 8. Classical vs. Post-Quantum Baseline Comparison (`AMD Ryzen 7 7730U`, Native C + Prototype)
+## 8. Classical vs. Post-Quantum Baseline Comparison: Laptop (`Ryzen 7 7730U`) vs. Xeon (`W-2295`)
 
-Measured directly on the identical host CPU using `pqc-drone-swarm/benchmark_baselines.py` (`liboqs` Native C with AVX2 for Falcon-512 & ML-DSA-44, OpenSSL C via `cryptography` 50.0.2 for classical baselines & AEAD, and pure-Python `falcon_py` as the prototype reference; exported to `baseline_comparison.json` / `baseline_comparison.csv`).
+Measured on both hosts using `pqc-drone-swarm/benchmark_baselines.py` (`liboqs` Native C with AVX2 for `Falcon-512` & `ML-DSA-44`, OpenSSL C via `cryptography` 50.0.2 for classical signatures & AEAD, and pure-Python `falcon_py` as the prototype reference; `10` swarm rounds/scale on Laptop vs `100` swarm rounds/scale = `3,000` rounds on Xeon).
 
-### 8.1 Signature Primitives (`200` runs; `40` runs for RSA-2048 & `falcon_py`)
+### 8.1 Signature Primitives (`200` runs; `40` runs for RSA-2048 & `falcon_py`, `Laptop / Xeon`)
 
-| Signature Scheme | Keygen Mean (ms) | Sign Mean (ms) | Verify Mean (ms) | Public Key (B) | Sig Mean (B) | Combined (B) | Quantum Security |
-|---|---:|---:|---:|---:|---:|---:|---|
-| **`Ed25519 (C)`** | 0.032 | 0.054 | 0.090 | 32 | 64.0 | 96.0 | Broken (Shor, 0 bits) |
-| **`ECDSA-P256 (C)`** | 0.025 | 0.051 | 0.071 | 65 | 71.0 | 136.0 | Broken (Shor, 0 bits) |
-| **`RSA-2048 (C)`** | 39.855 | 30.602 | 0.045 | 294 | 256.0 | 550.0 | Broken (Shor, 0 bits) |
-| **`Falcon-512 (Native C)`** | **5.008** | **0.178** | **0.038** | **897** | **655.3** | **1,552.3** | **NIST Level 1** |
-| **`ML-DSA-44 (Native C)`** | 0.028 | 0.070 | 0.026 | 1,312 | 2,420.0 | 3,732.0 | NIST Level 2 |
-| **`Falcon-512 (falcon_py)`** | 2,548.574 | 17.844 | 3.527 | 896 | 666.0 | 1,562.0 | NIST Level 1 (Prototype) |
+| Signature Scheme | Keygen (ms) | Sign (ms) | Verify (ms) | PK / Sig Mean (B) |
+|---|---:|---:|---:|---:|
+| **`Ed25519 (C)`** | 0.032 / 0.034 | 0.054 / 0.060 | 0.090 / 0.097 | 32 / 64.0 |
+| **`ECDSA-P256 (C)`** | 0.025 / 0.029 | 0.051 / 0.044 | 0.071 / 0.071 | 65 / 71.0 |
+| **`RSA-2048 (C)`** | 39.855 / 34.716 | 30.602 / 30.101 | 0.045 / 0.041 | 294 / 256.0 |
+| **`Falcon-512 (Native C)`** | **5.008 / 6.329** | **0.178 / 0.246** | **0.038 / 0.050** | **897 / 655.3** |
+| **`ML-DSA-44 (Native C)`** | 0.028 / 0.024 | 0.070 / 0.075 | 0.026 / 0.023 | 1,312 / 2,420.0 |
+| **`Falcon-512 (falcon_py)`** | 2,548.574 / 2,830.654 | 17.844 / 20.300 | 3.527 / 4.860 | 896 / 666.0 |
 
-- **Classical-grade verify speed in C:** Native C `Falcon-512` verifies in **0.038 ms** — **2.37x faster than `Ed25519 (C)` (0.090 ms)**, **1.87x faster than `ECDSA-P256 (C)` (0.071 ms)**, **1.18x faster than `RSA-2048 (C)` (0.045 ms)**, and **93x faster than pure-Python `falcon_py` (3.527 ms)**.
-- **Compact PQC bandwidth:** Combined wire size (`1,552.3 B`) is **2.40x smaller than `ML-DSA-44` (`3,732.0 B`)**, with **3.69x smaller signatures** (`655.3 B` vs `2,420.0 B`).
+- **Verify advantage persists across CPUs:** `Falcon-512 (Native C)` verifies in **0.038 ms (Laptop)** and **0.050 ms (Xeon)** — **1.9x–2.4x faster than `Ed25519 (C)`**, **1.4x–1.9x faster than `ECDSA-P256 (C)`**, and **93x–97x faster than `falcon_py`**.
+- **PQC wire compactness:** `Falcon-512` (`1,552 B` combined PK + Sig) is **2.40x smaller than `ML-DSA-44` (`3,732 B`)**.
 
 ### 8.2 AEAD Payload Streaming (`ChaCha20-Poly1305` vs `AES-256-GCM`, `1,000` runs/size)
 
-| Payload Size | `ChaCha20-Poly1305` Enc / Dec (us) | Throughput (MB/s) | `AES-256-GCM` Enc / Dec (us) | Throughput (MB/s) |
+| Payload | `ChaCha20-Poly1305` Laptop Enc/Dec | `ChaCha20-Poly1305` Xeon Enc/Dec | `AES-256-GCM` Laptop Enc/Dec | `AES-256-GCM` Xeon Enc/Dec |
 |---:|---:|---:|---:|---:|
-| **64 B** (Telemetry/Share) | `2.48` / `2.44` | `24.6` / `25.0` | `2.33` / `2.30` | `26.2` / `26.5` |
-| **256 B** (Command) | `2.55` / `2.58` | `95.7` / `94.8` | `2.38` / `2.37` | `102.6` / `103.1` |
-| **1,024 B** | `2.86` / `2.87` | `341.7` / `339.7` | `2.55` / `2.55` | `383.6` / `382.6` |
-| **4,096 B** | `4.02` / `4.02` | `972.3` / `972.2` | `3.23` / `3.23` | `1,210.9` / `1,209.4` |
+| **64 B** | `2.48 / 2.44 us` (`25 MB/s`) | `2.78 / 2.78 us` (`22 MB/s`) | `2.33 / 2.30 us` (`26 MB/s`) | `1.90 / 1.91 us` (`32 MB/s`) |
+| **256 B** | `2.55 / 2.58 us` (`96 MB/s`) | `1.07 / 1.08 us` (`229 MB/s`) | `2.38 / 2.37 us` (`103 MB/s`) | `1.11 / 1.03 us` (`236 MB/s`) |
+| **1,024 B** | `2.86 / 2.87 us` (`342 MB/s`) | `1.78 / 1.74 us` (`560 MB/s`) | `2.55 / 2.55 us` (`384 MB/s`) | `1.29 / 1.18 us` (`827 MB/s`) |
+| **4,096 B** | `4.02 / 4.02 us` (`972 MB/s`) | `2.63 / 2.63 us` (`1,485 MB/s`) | `3.23 / 3.23 us` (`1,211 MB/s`) | `1.79 / 1.67 us` (`2,341 MB/s`) |
 
-Both ciphers complete small UAV command/share payloads (`64–256 B`) in **`~2.3–2.6 us`**, while `ChaCha20-Poly1305` avoids AES-NI hardware dependency and cache-timing vulnerabilities on ARM companion computers (`Pi Zero`, `Pi 4`).
+- On Xeon's server AVX-512/AES-NI pipeline, `4 KB` streaming throughput climbs **+53%** for `ChaCha20-Poly1305` (`1,485 MB/s`) and **+93%** for `AES-256-GCM` (`2,341 MB/s`), while `64–256 B` UAV packets stay at `~1.0–2.8 us` across both hosts and ciphers.
 
-### 8.3 End-to-End Swarm Consensus & Wire Traffic (`Dual-Threshold Balanced`, `loss = 5%`, `10` rounds)
+### 8.3 End-to-End Swarm Consensus & Wire Traffic (`Dual-Threshold Balanced`, `loss = 5%`, `Laptop 10 / Xeon 100`)
 
-| Scheme | `n=10` Consensus (Crypto) | `n=50` Consensus (Crypto) | `n=50` Cmd / App Bytes | `n=50` Total Wire (KB) | Wi-Fi `1,500 B` Approval MTU |
-|---|---:|---:|---:|---:|:---:|
-| **`Ed25519 (C)`** | 61.01 ms (2.91 ms) | 75.28 ms (6.68 ms) | 497 B / 239 B | 2,235.4 | Yes |
-| **`ECDSA-P256 (C)`** | 60.51 ms (3.00 ms) | 60.21 ms (5.78 ms) | 512 B / 252 B | 2,307.4 | Yes |
-| **`RSA-2048 (C)`** | 96.17 ms (64.18 ms) | 98.66 ms (65.31 ms) | 881 B / 623 B | 4,057.1 | Yes |
-| **`Falcon-512 (Native C)`** | **53.47 ms (1.90 ms)** | **71.87 ms (3.79 ms)** | **1,681 B / 1,420 B** | **7,814.7** | **Yes** |
-| **`ML-DSA-44 (Native C)`** | 67.18 ms (2.02 ms) | 59.39 ms (3.13 ms) | 5,209 B / 4,950 B | 24,501.2 | No (Fragmented) |
-| **`Falcon-512 (falcon_py)`** | 110.62 ms (79.87 ms) | 283.08 ms (243.98 ms) | 1,701 B / 1,443 B | 7,972.7 | Yes |
+| Scheme | `n=10` Laptop Consensus (Crypto) | `n=10` Xeon Consensus (Crypto) | `n=50` Laptop Consensus (Crypto) | `n=50` Xeon Consensus (Crypto) | `n=50` Wire (KiB, L / X) | Approval (`<=1,500 B`) |
+|---|---:|---:|---:|---:|---:|:---:|
+| **`Ed25519 (C)`** | 61.01 ± 12.17 (2.91) ms | 65.92 ± 3.05 (4.47) ms | 75.28 ± 9.12 (6.68) ms | 65.34 ± 3.08 (7.52) ms | 2,235.4 / 2,241.0 | Yes (`239 B`) |
+| **`ECDSA-P256 (C)`** | 60.51 ± 7.65 (3.00) ms | 63.13 ± 2.90 (3.91) ms | 60.21 ± 9.80 (5.78) ms | 62.82 ± 2.91 (6.35) ms | 2,307.4 / 2,306.8 | Yes (`253 B`) |
+| **`RSA-2048 (C)`** | 96.17 ± 10.41 (64.18) ms | 95.81 ± 2.77 (71.19) ms | 98.66 ± 8.76 (65.31) ms | 92.53 ± 3.42 (62.99) ms | 4,057.1 / 4,052.2 | Yes (`623 B`) |
+| **`Falcon-512 (Native C)`** | **53.47 ± 8.41 (1.90) ms** | **61.90 ± 3.10 (3.85) ms** | **71.87 ± 10.57 (3.79) ms** | **64.70 ± 2.61 (4.62) ms** | **7,814.7 / 7,797.1** | **Yes (`1,421 B`)** |
+| **`ML-DSA-44 (Native C)`** | 67.18 ± 8.35 (2.02) ms | 58.47 ± 2.73 (1.96) ms | 59.39 ± 9.52 (3.13) ms | 62.10 ± 3.16 (3.42) ms | 24,501.2 / 24,504.3 | No (`4,951 B`) |
+| **`Falcon-512 (falcon_py)`** | 110.62 ± 10.73 (79.87) ms | 134.90 ± 3.45 (99.42) ms | 283.08 ± 9.79 (243.98) ms | 323.80 ± 4.26 (288.10) ms | 7,972.7 / 7,926.9 | Yes (`1,443 B`) |
 
-- At **`n = 50`**, `Falcon-512 (Native C)` uses only **`3.79 ms`** of cryptographic compute (`17.2x` faster than `RSA-2048 (C)` `65.31 ms`, and `34–43%` lower crypto compute than `ECDSA-P256` / `Ed25519` because peer consensus performs ~56 verifications vs 1 signature per round) while saving **`68.1%` aggregate wire traffic vs `ML-DSA-44` (`7,814.7 KB` vs `24,501.2 KB`)**.
+- **3x tighter statistical precision (`100` rounds on Xeon):** `95% CI` half-widths drop from `±6.05–13.53 ms` (Laptop) to **`±2.49–4.26 ms`** (Xeon). All `n >= 20` Xeon runs achieved `100.0%` success (with `99.0%` at `n = 10` on `ML-DSA-44` and `falcon_py` due to `1/100` stochastic `5%` RF drop).
+- **Consistent conclusion across hosts:** On Xeon at `n = 50`, `Falcon-512 (Native C)` (`64.70 ± 2.61 ms` total, `4.62 ms` crypto) matches classical ECC/EdDSA total latency (`62.82–65.34 ms`), beats all classical C schemes on per-round crypto compute, cuts pure-Python `falcon_py` crypto compute by **`62.4x`** (`288.10 -> 4.62 ms`), and saves **`68.2%` aggregate wire traffic vs `ML-DSA-44` (`7,797.1` vs `24,504.3 KiB`)** while keeping peer approvals (`1,421 B`) inside a single `1,500 B` Wi-Fi frame. *(Note: JSON-hex `CommandMessage` at `1,678 B` and `ShareMessage` at `1,880 B` exceed `1,500 B`, setting the strict max-packet CSV flag `wifi_mtu=False`; all messages sit well below MQTT's `128 KiB` cap.)*
