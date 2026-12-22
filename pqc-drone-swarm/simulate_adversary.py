@@ -39,7 +39,12 @@ from pqc_swarm import (
     generate_replacement_share,
     reconstruct_secret,
 )
-from pqc_swarm.crypto.aead import encrypt_payload, decrypt_payload
+from pqc_swarm.crypto.aead import (
+    encrypt_payload,
+    decrypt_payload,
+    derive_drone_link_key,
+    compute_gs_key_proof,
+)
 from pqc_swarm.crypto.falcon import FalconSigner
 from pqc_swarm.models.messages import (
     CommandMessage,
@@ -544,11 +549,14 @@ def run_geofence(broker_host: str, broker_port: int, duration_sec: int = 15):
     transport.connect()
     time.sleep(1.0)
 
-    # Use Ground Station node with authentic key
+    # Use Ground Station node with authentic key + testbed bootstrap proof
     gs = GroundStationNode()
-    # Announce GS key so drones trust the signer
+    prov_secret = bytes.fromhex(
+        os.getenv("SWARM_PROVISION_SECRET", "9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100")
+    )
     transport.publish(TOPIC_REGISTRY, {
         "gs_public_key_hex": gs.public_key.hex(),
+        "gs_key_proof": compute_gs_key_proof(prov_secret, gs.public_key),
     })
     time.sleep(1.5)
 
@@ -641,12 +649,17 @@ def run_multi_sig(broker_host: str, broker_port: int, duration_sec: int = 15):
 
     # Announce multi-operator keys and min_gs_signatures = 2 (Flexible 2-of-3)
     logger.info("📢 Announcing 3 GS operator public keys to swarm registry (Threshold: 2-of-3)...")
+    prov_secret = bytes.fromhex(
+        os.getenv("SWARM_PROVISION_SECRET", "9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100")
+    )
+    gs_ops = {
+        "OP_COMMANDER": op_commander_pk.hex(),
+        "OP_SAFETY": op_safety_pk.hex(),
+        "OP_TACTICAL": op_tactical_pk.hex(),
+    }
     transport.publish(TOPIC_REGISTRY, {
-        "gs_operators": {
-            "OP_COMMANDER": op_commander_pk.hex(),
-            "OP_SAFETY": op_safety_pk.hex(),
-            "OP_TACTICAL": op_tactical_pk.hex(),
-        },
+        "gs_operators": gs_ops,
+        "gs_operators_proof": compute_gs_key_proof(prov_secret, json.dumps(gs_ops, sort_keys=True).encode("utf-8")),
         "min_gs_signatures": 2,
     })
     time.sleep(2.0)
@@ -955,36 +968,77 @@ def run_standalone_demo():
     assert full_ok, "Drone rejected fully authorized 2-of-2 multi-operator command!"
     logger.info("  ✅ Complete multi-sig (2-of-2: Commander + Safety) successfully verified and authorized.")
 
-    # 8. Part 2: Dynamic Churn (Signed Revocation, Replacement Onboarding, Quorum-Collapse RTL)
-    logger.info("\n[TEST 8] Part 2: Dynamic Swarm Membership, Revocation, Onboarding & RTL...")
+    # 8. Dynamic Swarm Membership, Encrypted Provisioning, Post-Revocation Rekey & RTL
+    logger.info("\n[TEST 8] Dynamic Swarm Membership, Encrypted Provisioning, Mesh Rekey & RTL...")
     churn_reg = TrustRegistry()
     churn_gs = GroundStationNode()
     churn_reg.set_gs_public_key(churn_gs.public_key)
     churn_key = generate_mission_key()
     churn_key_int = int.from_bytes(churn_key, "big")
     churn_shares = generate_shares(churn_key_int, threshold=3, num_shares=5)
-    churn_drones = [
-        DroneNode(
-            f"DRONE_{i+1}",
-            churn_shares[i],
+    churn_drones = []
+    for i in range(5):
+        d_id = f"DRONE_{i+1}"
+        k_link = churn_gs.register_drone_link_key(d_id)
+        d_obj = DroneNode(
+            d_id,
+            (i + 1, 0),
             approval_threshold=4,
             reconstruct_threshold=3,
             trust_registry=churn_reg,
             mesh_key=mesh_key,
+            link_key=k_link,
         )
-        for i in range(5)
-    ]
+        churn_reg.register_drone(d_id, d_obj.public_key)
+        env = churn_gs.encrypt_share_for_drone(d_id, churn_shares[i])
+        assert d_obj.receive_encrypted_share(env), "Encrypted share provisioning failed!"
+        churn_drones.append(d_obj)
 
-    # 8a. Spoofed RevocationNotice rejected; valid GS-signed RevocationNotice ejects DRONE_3
+    # 8a. Spoofed RevocationNotice rejected; valid GS-signed RevocationNotice ejects DRONE_3 & rotates mesh_key
     rogue_rev_signer = FalconSigner(512)
     r_rev_sk, _ = rogue_rev_signer.keygen()
-    valid_notice, _ = churn_gs.create_revocation_notice("DRONE_3", reason="NODE_CAPTURED")
+    rotated_mesh_key = generate_mission_key()
+    valid_notice, _ = churn_gs.create_revocation_notice(
+        "DRONE_3",
+        reason="NODE_CAPTURED",
+        new_mesh_key=rotated_mesh_key,
+    )
     spoof_sig = rogue_rev_signer.sign(r_rev_sk, valid_notice.digest())
     spoof_notice = valid_notice.with_signature(spoof_sig)
     assert not churn_drones[0].process_revocation_notice(spoof_notice)[0], "Accepted forged RevocationNotice!"
-    assert churn_drones[0].process_revocation_notice(valid_notice)[0], "Rejected valid GS RevocationNotice!"
+
+    stolen_link_key_3 = churn_drones[2].link_key
+    for idx in (0, 1, 3, 4):
+        assert churn_drones[idx].process_revocation_notice(valid_notice)[0], "Rejected valid GS RevocationNotice!"
+        assert churn_drones[idx].last_mesh_rekeyed and churn_drones[idx].mesh_key == rotated_mesh_key
     churn_drones[2].process_revocation_notice(valid_notice)
-    assert churn_drones[2].rtl_triggered, "Revoked node did not self-zeroize!"
+    assert churn_drones[2].rtl_triggered and churn_drones[2].link_key is None, "Revoked node did not self-zeroize!"
+
+    # Verify captured DRONE_3 (holding pre-capture old mesh_key & link_key) cannot decrypt post-revocation share
+    post_share = churn_drones[0].provide_share("cmd-post-revoke-rekey")
+    leak_failed = False
+    try:
+        decrypt_payload(
+            mesh_key,
+            bytes.fromhex(post_share.nonce_hex),
+            bytes.fromhex(post_share.ciphertext_hex),
+            aad=f"SHARE:{post_share.command_id}:{post_share.drone_id}:{post_share.timestamp}".encode("utf-8"),
+        )
+    except Exception:
+        leak_failed = True
+    assert leak_failed, "Captured old mesh_key decrypted post-revocation share!"
+    rekey_leak_failed = False
+    try:
+        env_d1 = valid_notice.rekey_envelopes["DRONE_1"]
+        decrypt_payload(
+            stolen_link_key_3,
+            bytes.fromhex(env_d1["nonce_hex"]),
+            bytes.fromhex(env_d1["ciphertext_hex"]),
+            aad=f"REKEY:{valid_notice.drone_id}:{valid_notice.nonce_hex}".encode("utf-8"),
+        )
+    except Exception:
+        rekey_leak_failed = True
+    assert rekey_leak_failed, "Stolen DRONE_3 link_key decrypted DRONE_1 rekey envelope!"
 
     # Revoked drone's subsequent approval & share must be dropped prior to verification
     cmd_churn, _ = churn_gs.create_command({"action": "PATROL", "lat": 35.1, "lon": 78.1, "alt": 90}, churn_key)
@@ -996,21 +1050,24 @@ def run_standalone_demo():
     )
     assert not churn_drones[0].process_peer_approval(spoof_app)[0]
     assert "Revoked" in (churn_drones[0].last_rejection_reason or "")
-    logger.info("  ✅ Signed RevocationNotice verified: DRONE_3 ejected & post-revocation packets dropped.")
+    logger.info("  ✅ Signed RevocationNotice verified: DRONE_3 ejected, mesh_key rotated & captured RAM keys locked out.")
 
-    # 8b. Dynamic Replacement Onboarding (evaluate f(x) at x=6 with zero rekeying)
+    # 8b. Dynamic Replacement Onboarding (evaluate f(x) at x=6 with zero rekeying of active shares)
     share_6 = churn_gs.issue_replacement_share(churn_shares[:3], new_x=6)
+    k_link_6 = churn_gs.register_drone_link_key("DRONE_6")
     drone_6 = DroneNode(
         "DRONE_6",
-        share_6,
+        (6, 0),
         approval_threshold=4,
         reconstruct_threshold=3,
         trust_registry=churn_reg,
-        mesh_key=mesh_key,
+        mesh_key=rotated_mesh_key,
+        link_key=k_link_6,
     )
+    assert drone_6.receive_encrypted_share(churn_gs.encrypt_share_for_drone("DRONE_6", share_6))
     rec_int = reconstruct_secret([churn_drones[0].share, churn_drones[1].share, drone_6.share])
     assert rec_int == churn_key_int, "Replacement share failed threshold reconstruction!"
-    logger.info(f"  ✅ Replacement DRONE_6 onboarded at x=6: reconstructed identical K_mission (0 active nodes rekeyed).")
+    logger.info("  ✅ Replacement DRONE_6 onboarded encrypted at x=6: reconstructed identical K_mission (0 active shares rekeyed).")
 
     # 8c. Battle Attrition -> Quorum Collapse triggers FAILSAFE_RTL + key zeroization
     now_ts = time.time()
@@ -1052,9 +1109,10 @@ def run_churn(
 
     transport = SwarmMQTTTransport("CHURN_EVALUATOR", broker_host, broker_port)
     discovered_peers = set()
-    assigned_shares_seen: Dict[str, Any] = {}
+    provisioned_peers = set()
     revocation_alerts = []
     revoked_reject_alerts = []
+    rekey_alerts = []
     failsafe_alerts = []
 
     def on_registry(topic: str, data: Dict[str, Any]):
@@ -1062,8 +1120,10 @@ def run_churn(
             discovered_peers.update(data["peer_registry"].keys())
         if data.get("drone_id") and data.get("public_key_hex"):
             discovered_peers.add(data["drone_id"])
-        if "assigned_shares" in data:
-            assigned_shares_seen.update(data["assigned_shares"])
+        if "encrypted_shares" in data:
+            provisioned_peers.update(data["encrypted_shares"].keys())
+        elif "assigned_shares" in data:
+            provisioned_peers.update(data["assigned_shares"].keys())
 
     def on_telemetry(topic: str, data: Dict[str, Any]):
         ev = data.get("event")
@@ -1077,6 +1137,9 @@ def run_churn(
             elif atype == "REVOKED_PEER_REJECTED":
                 revoked_reject_alerts.append((d_id, reason))
                 logger.info(f"🛡️ [LIVE DOCKER TELEMETRY] {d_id} dropped revoked packet: {reason}")
+            elif atype == "MESH_KEY_ROTATED":
+                rekey_alerts.append((d_id, reason))
+                logger.info(f"🔑 [LIVE DOCKER TELEMETRY] {d_id} rotated mesh key: {reason}")
         elif ev == "FAILSAFE_ALERT":
             failsafe_alerts.append((d_id, atype, reason))
             logger.critical(f"🚨 [LIVE DOCKER FAILSAFE] {d_id} -> {atype}: {reason}")
@@ -1088,6 +1151,9 @@ def run_churn(
 
     # Announce a fresh replacement drone and wait for GS to finish bootstrapping & broadcast peer_registry
     gs = GroundStationNode()
+    prov_secret = bytes.fromhex(
+        os.getenv("SWARM_PROVISION_SECRET", "9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100")
+    )
     rep_signer = FalconSigner(512)
     _, rep_pk = rep_signer.keygen()
     rep_id = f"DRONE_REP_{secrets.token_hex(2)}"
@@ -1095,23 +1161,35 @@ def run_churn(
     for _ in range(5):
         transport.publish(TOPIC_REGISTRY, {"drone_id": rep_id, "public_key_hex": rep_pk.hex()})
         time.sleep(1.5)
-        if rep_id in assigned_shares_seen and len(discovered_peers) >= 2:
+        if rep_id in provisioned_peers and len(discovered_peers) >= 2:
             break
 
-    if rep_id in assigned_shares_seen:
-        logger.info(f"   ✅ Ground Station dynamically issued share x={assigned_shares_seen[rep_id][0]} to {rep_id} (Zero key-reset!)")
+    if rep_id in provisioned_peers:
+        logger.info(f"   ✅ Ground Station issued AEAD-encrypted replacement share to {rep_id} (Zero key-reset!)")
     else:
         logger.info("   ℹ️ Note: Dynamic replacement share only issues after GS initializes swarm shares.")
 
-    # Publish CHURN_EVALUATOR GS key AFTER GS broadcast_registry finishes so it is not overwritten
-    transport.publish(TOPIC_REGISTRY, {"gs_public_key_hex": gs.public_key.hex()})
+    # Publish CHURN_EVALUATOR GS key WITH bootstrap proof AFTER Phase 1 settles
+    transport.publish(TOPIC_REGISTRY, {
+        "gs_public_key_hex": gs.public_key.hex(),
+        "gs_key_proof": compute_gs_key_proof(prov_secret, gs.public_key),
+    })
     time.sleep(1.5)
+
+    for p_id in discovered_peers:
+        gs.register_drone_link_key(p_id, derive_drone_link_key(prov_secret, p_id))
 
     peers_list = sorted(p for p in discovered_peers if not p.startswith("DRONE_REP_"))
     victim = peers_list[0] if (target_drone == "all" and peers_list) else (target_drone if target_drone != "all" else "DRONE_1")
 
-    logger.info(f"\n🚫 [PHASE 2: SIGNED NODE REVOCATION] Revoking captured node {victim}...")
-    notice, _ = gs.create_revocation_notice(victim, reason="CAPTURED_ENEMY_NODE")
+    logger.info(f"\n🚫 [PHASE 2: SIGNED NODE REVOCATION + MESH REKEY] Revoking captured node {victim}...")
+    rotated_mesh_key = generate_mission_key()
+    notice, _ = gs.create_revocation_notice(
+        victim,
+        reason="CAPTURED_ENEMY_NODE",
+        new_mesh_key=rotated_mesh_key,
+        active_drone_ids=sorted(discovered_peers),
+    )
     transport.publish(TOPIC_REGISTRY, {"revocation_notice": notice.to_dict()})
     time.sleep(2.0)
 
@@ -1138,9 +1216,10 @@ def run_churn(
     transport.disconnect()
 
     logger.info("\n" + "=" * 70)
-    logger.info("📊 PART 2 CHURN & REVOCATION EVALUATION REPORT:")
-    logger.info(f"   - Replacement Share Issued ({rep_id}): {'YES' if rep_id in assigned_shares_seen else 'N/A'}")
+    logger.info("📊 CHURN, REKEY & REVOCATION EVALUATION REPORT:")
+    logger.info(f"   - Encrypted Replacement Share ({rep_id}): {'YES' if rep_id in provisioned_peers else 'N/A'}")
     logger.info(f"   - Live Revocation Alerts (NODE_REVOKED):     {len(revocation_alerts)}")
+    logger.info(f"   - Rotated Mesh Keys (MESH_KEY_ROTATED):      {len(rekey_alerts)}")
     logger.info(f"   - Post-Revocation Drops (REVOKED_PEER):      {len(revoked_reject_alerts)}")
     logger.info(f"   - Autonomous RTL Alerts (QUORUM_COLLAPSE):   {len(failsafe_alerts)}")
     logger.info("=" * 70)

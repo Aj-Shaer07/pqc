@@ -225,7 +225,7 @@ Measured with real Linux cgroup `--memory` and `--cpus` limits enforced across `
 
 ### 7.1 In-Memory 8-Battery Security & Churn Verification (`simulate_adversary.py --mode demo`)
 
-All **8/8 Red-Team & Churn Batteries** passed with **100.0% cryptographic containment** (`52s` runtime):
+All **8/8 Red-Team & Churn Batteries** passed with **100.0% cryptographic containment** (`48s` runtime):
 
 | Battery Test | Defense Verified | Observed Result |
 | :--- | :--- | :--- |
@@ -236,7 +236,7 @@ All **8/8 Red-Team & Churn Batteries** passed with **100.0% cryptographic contai
 | **5. Forged Ground Station Key** | Pinned Ground Station public key check | **PASSED** (`DRONE_1`–`3` rejected forged GS signature) |
 | **6. Autonomous Geofence Policy** | Signed AAD spatial/altitude bounds | **PASSED** (In-bounds `35.1, 78.2, 80m` authorized; `42.85, 85.12, 350m` blocked) |
 | **7. Multi-Operator `m`-of-`n` Auth** | Distinct pinned operator Falcon-512 quorum | **PASSED** (`2-of-2` authorized; sub-quorum `1-of-2`, duplicate key replay, hybrid forgery, and corrupted sig rejected) |
-| **8. Dynamic Churn & Fail-Safe RTL** | Signed `RevocationNotice`, `f(6)` onboarding, `FAILSAFE_RTL` | **PASSED** (`DRONE_3` ejected; `DRONE_6` onboarded at `x=6` with `0` active nodes rekeyed; `active=1 < required (ka=4, ks=3)` zeroized shares) |
+| **8. Dynamic Churn & Fail-Safe RTL** | Signed `RevocationNotice`, pairwise `mesh_key` rotation, `f(6)` encrypted onboarding, `FAILSAFE_RTL` | **PASSED** (`DRONE_3` ejected & captured RAM keys locked out; `DRONE_6` onboarded encrypted at `x=6` with `0` active shares rekeyed; `active=1 < required (ka=4, ks=3)` zeroized shares) |
 
 ### 7.2 Live Multi-Container Docker Churn & Revocation Validation (`ka = 3, ks = 3`)
 

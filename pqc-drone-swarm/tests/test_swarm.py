@@ -17,7 +17,14 @@ from pqc_swarm.crypto.sss import (
     validate_share,
     PRIME,
 )
-from pqc_swarm.crypto.aead import generate_mission_key, encrypt_payload, decrypt_payload
+from pqc_swarm.crypto.aead import (
+    generate_mission_key,
+    encrypt_payload,
+    decrypt_payload,
+    derive_drone_link_key,
+    compute_gs_key_proof,
+    verify_gs_key_proof,
+)
 from pqc_swarm.networking.mqtt_client import SwarmMQTTTransport, MAX_WIRE_PAYLOAD_BYTES
 from pqc_swarm.models.messages import (
     CommandMessage,
@@ -840,6 +847,100 @@ class TestPQCDroneSwarm(unittest.TestCase):
         cmd, _ = gs.create_command({"action": "STRIKE"}, mission_key)
         self.assertFalse(drones[0].verify_gs_command(cmd)[0])
         self.assertIn("FAILSAFE_RTL", drones[0].last_rejection_reason)
+
+    def test_pairwise_encrypted_share_provisioning_and_key_proof(self):
+        """Verify per-drone ChaCha20-Poly1305 share provisioning and GS bootstrap proof checks."""
+        prov_secret = b"\x11" * 32
+        gs = GroundStationNode()
+        registry = TrustRegistry()
+        registry.set_gs_public_key(gs.public_key)
+
+        proof = compute_gs_key_proof(prov_secret, gs.public_key)
+        self.assertTrue(verify_gs_key_proof(prov_secret, gs.public_key, proof))
+        self.assertFalse(verify_gs_key_proof(prov_secret, b"rogue-gs-key", proof))
+        self.assertFalse(verify_gs_key_proof(b"\x22" * 32, gs.public_key, proof))
+
+        mission_key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(mission_key, "big"), threshold=3, num_shares=3)
+        k1 = derive_drone_link_key(prov_secret, "DRONE_1")
+        k2 = derive_drone_link_key(prov_secret, "DRONE_2")
+        self.assertNotEqual(k1, k2)
+
+        gs.register_drone_link_key("DRONE_1", k1)
+        gs.register_drone_link_key("DRONE_2", k2)
+        env1 = gs.encrypt_share_for_drone("DRONE_1", shares[0])
+
+        d1 = DroneNode("DRONE_1", (1, 0), threshold=3, trust_registry=registry, link_key=k1)
+        d2 = DroneNode("DRONE_2", (2, 0), threshold=3, trust_registry=registry, link_key=k2)
+
+        # Wrong recipient drone cannot decrypt DRONE_1's provisioned share envelope
+        self.assertFalse(d2.receive_encrypted_share(env1))
+        self.assertTrue(d1.receive_encrypted_share(env1))
+        self.assertEqual(d1.share, shares[0])
+
+    def test_post_revocation_mesh_key_rotation_lockout(self):
+        """Verify RevocationNotice rotates mesh_key via pairwise AEAD and locks out captured RAM keys."""
+        registry = TrustRegistry()
+        gs = GroundStationNode()
+        registry.set_gs_public_key(gs.public_key)
+
+        old_mesh_key = generate_mission_key()
+        new_mesh_key = generate_mission_key()
+        mission_key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(mission_key, "big"), threshold=2, num_shares=4)
+
+        drones = []
+        for i in range(4):
+            d_id = f"DRONE_{i+1}"
+            k_link = gs.register_drone_link_key(d_id)
+            d = DroneNode(d_id, shares[i], approval_threshold=2, reconstruct_threshold=2, trust_registry=registry, mesh_key=old_mesh_key, link_key=k_link)
+            registry.register_drone(d_id, d.public_key)
+            drones.append(d)
+
+        stolen_link_key_3 = drones[2].link_key
+        notice, _ = gs.create_revocation_notice("DRONE_3", reason="CAPTURED", new_mesh_key=new_mesh_key)
+        # Signed digest protects rekey_envelopes against tampering
+        self.assertIsNotNone(notice.rekey_envelopes)
+        self.assertNotIn("DRONE_3", notice.rekey_envelopes)
+
+        for idx in (0, 1, 3):
+            ok, _ = drones[idx].process_revocation_notice(notice)
+            self.assertTrue(ok)
+            self.assertTrue(drones[idx].last_mesh_rekeyed)
+            self.assertEqual(drones[idx].mesh_key, new_mesh_key)
+
+        ok_self, _ = drones[2].process_revocation_notice(notice)
+        self.assertTrue(ok_self)
+        self.assertTrue(drones[2].rtl_triggered)
+        self.assertIsNone(drones[2].link_key)
+
+        # Captured DRONE_3 keys cannot decrypt surviving drones' rekey envelope OR post-revocation share
+        env_d1 = notice.rekey_envelopes["DRONE_1"]
+        with self.assertRaises(Exception):
+            decrypt_payload(
+                stolen_link_key_3,
+                bytes.fromhex(env_d1["nonce_hex"]),
+                bytes.fromhex(env_d1["ciphertext_hex"]),
+                aad=f"REKEY:{notice.drone_id}:{notice.nonce_hex}".encode("utf-8"),
+            )
+
+        cmd, _ = gs.create_command({"action": "PATROL", "lat": 35.1, "lon": 78.1, "alt": 80}, mission_key)
+        self.assertTrue(drones[0].verify_gs_command(cmd)[0])
+        self.assertTrue(drones[1].verify_gs_command(cmd)[0])
+        post_share = drones[0].provide_share(cmd.command_id)
+        with self.assertRaises(Exception):
+            decrypt_payload(
+                old_mesh_key,
+                bytes.fromhex(post_share.nonce_hex),
+                bytes.fromhex(post_share.ciphertext_hex),
+                aad=f"SHARE:{post_share.command_id}:{post_share.drone_id}:{post_share.timestamp}".encode("utf-8"),
+            )
+        # Surviving honest drones still reconstruct K_mission with rotated mesh_key
+        a0, _ = drones[0].create_approval(cmd.command_id)
+        a1, _ = drones[1].create_approval(cmd.command_id)
+        self.assertTrue(drones[1].process_peer_approval(a0)[0])
+        self.assertTrue(drones[1].receive_share(post_share))
+        self.assertEqual(drones[1].execute_command(cmd.command_id), {"action": "PATROL", "lat": 35.1, "lon": 78.1, "alt": 80})
 
 
 if __name__ == "__main__":

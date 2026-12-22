@@ -236,6 +236,7 @@ To establish wire confidentiality, the protocol implements **ChaCha20-Poly1305 A
 - **Dual Cryptographic Protection:** The message payload is both AEAD encrypted (confidentiality & ciphertext integrity) and signed with Falcon-512 (origin authenticity & non-repudiation).
 - **Zero Wire Leakage:** The serialized network payload (`ShareMessage.to_dict()`) completely omits $x$ and $y$ coordinate fields when encrypted, transmitting only `ciphertext_hex`, `nonce_hex`, and `timestamp`.
 - **Receiver Validation & Rejection:** Receiving peers verify anti-replay freshness, authenticate the sender's Falcon-512 public key, and decrypt using $K_{\text{mesh}}$. Any unauthorized node without $K_{\text{mesh}}$ or any tampered ciphertext is rejected.
+- **Pairwise Boot Provisioning & Post-Revocation Rekeying ($K_{\text{link}, i}$):** Rather than exposing initial Shamir shares or trusting unauthenticated registry keys over `swarm/registry`, each drone holds an isolated 256-bit pairwise AEAD link key (`derive_drone_link_key` / `register_drone_link_key`) shared strictly with the Ground Station. Initial/replacement shares are delivered in per-drone `ChaCha20-Poly1305` envelopes (`encrypted_shares`), GS/operator registry updates require HMAC-SHA256 bootstrap proof (`verify_gs_key_proof`) once pinned, and `RevocationNotice` carries Falcon-512 signed `rekey_envelopes` rotating $K_{\text{mesh}} \to K'_{\text{mesh}}$ across all surviving nodes upon drone capture.
 
 ### 5.3 Performance Profiling, Metric Calculation & Multi-Channel Exposure Pipeline
 
@@ -605,14 +606,16 @@ To eliminate single-operator vulnerability and rogue ground station hijackings, 
 ### 7.7 Dynamic Swarm Membership, Churn & Fail-Safe Handling (Implemented & Live-Verified)
 
 Addresses battlefield node churn, attrition, and mid-flight fleet adjustments across both the core Python library (`pqc-drone-swarm/src/pqc_swarm/`) and live containerized daemons (`run_drone_node.py`, `run_ground_station.py`, `simulate_adversary.py`):
-1. **Cryptographic Node Revocation (Captured Node Ejection):**
+1. **Cryptographic Node Revocation & Post-Revocation Mesh Rekeying (Captured Node Ejection):**
    - Ground Station or consensus quorum issues a Falcon-512 signed `RevocationNotice` specifying target `drone_id` over `swarm/registry`.
-   - Every active node verifies the notice and invokes `TrustRegistry.revoke_drone()`, permanently dropping the target node's public key from the trust table and emitting a `NODE_REVOKED` telemetry alert (while a revoked node self-detects ejection and triggers `SELF_REVOKED` RTL).
-   - All subsequent approvals or shares from that node are rejected at network ingress (`REVOKED_PEER_REJECTED`) **prior to** Falcon-512 signature verification, neutralizing captured key extraction.
-2. **Dynamic Replacement Onboarding (Zero Key-Reset):**
-   - When a replacement drone joins mid-mission via `swarm/registry`, the Ground Station evaluates the existing secret Shamir polynomial $f(x)$ over the Mersenne prime field $\mathbb{F}_{2^{521}-1}$ at a fresh index $x = n_{\text{new}}$ via `generate_replacement_share()`:
+   - Every active node verifies the notice and invokes `TrustRegistry.revoke_drone()`, permanently dropping the target node's public key from the trust table and emitting a `NODE_REVOKED` telemetry alert (while a revoked node self-detects ejection and triggers `SELF_REVOKED` RTL, clearing shares and pairwise/mesh keys).
+   - **Forward Secrecy Against Captured RAM Extraction:** When `new_mesh_key` is supplied, `RevocationNotice.rekey_envelopes` attaches a fresh 256-bit $K'_{\text{mesh}}$ individually encrypted with `ChaCha20-Poly1305` under each surviving drone's unique pairwise link key ($K_{\text{link}, i}$) and bound inside `RevocationNotice.canonical_signing_bytes()`. Surviving nodes rotate `self.mesh_key` (`MESH_KEY_ROTATED`), locking out any captured node holding pre-capture $K_{\text{mesh}}$ or $K_{\text{link, revoked}}$ from passively decrypting post-revocation shares on `swarm/shares`.
+   - All subsequent approvals or shares from the revoked node are rejected at network ingress (`REVOKED_PEER_REJECTED`) **prior to** Falcon-512 signature verification.
+2. **Authenticated Encrypted Provisioning & Dynamic Replacement Onboarding (Zero Active-Share Reset):**
+   - During swarm initialization and mid-mission replacement onboarding (`swarm/registry`), GS public key updates are authenticated/pinned (`compute_gs_key_proof` / `verify_gs_key_proof`, rejecting unauthenticated `ROGUE_GS_KEY_OVERWRITE`), and Shamir shares are encrypted per recipient under $K_{\text{link}, i}$ (`encrypt_share_for_drone` / `receive_encrypted_share`) with zero plaintext shares on MQTT.
+   - When a replacement drone joins mid-mission, the Ground Station evaluates the existing secret Shamir polynomial $f(x)$ over the Mersenne prime field $\mathbb{F}_{2^{521}-1}$ at a fresh index $x = n_{\text{new}}$ via `generate_replacement_share()`:
      $$y_{\text{new}} = f(n_{\text{new}}) \pmod{2^{521} - 1}$$
-   - The share $(n_{\text{new}}, y_{\text{new}})$ is encrypted under the replacement drone's AEAD/lattice channel and transmitted without changing $K_{\text{mission}} = f(0)$ or rekeying existing drones.
+   - The replacement receives $(n_{\text{new}}, y_{\text{new}})$ encrypted under $K_{\text{link}, n_{\text{new}}}$ without changing $K_{\text{mission}} = f(0)$ or resetting existing drones' Shamir shares.
 3. **Autonomous Return-to-Launch (RTL) on Quorum Collapse:**
    - Companion computers track active peer `HeartbeatMessage` acknowledgments and remaining unrevoked nodes.
    - If active unrevoked node count drops below $n_{\text{active}} < k_a$ (voting quorum impossible) or $n_{\text{active}} < k_s$ (reconstruction impossible), `trigger_failsafe_rtl()` aborts pending mission execution, zeroizes ephemeral in-memory Shamir shares and mission keys, and broadcasts `FAILSAFE_ALERT: QUORUM_COLLAPSE` over `swarm/telemetry`.

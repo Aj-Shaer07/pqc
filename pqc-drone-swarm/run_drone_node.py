@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Autonomous Drone Container Daemon with MQTT P2P Gossip."""
 
+import json
 import logging
 import os
 import secrets
@@ -24,6 +25,8 @@ from pqc_swarm import (
     ShareMessage,
     RevocationNotice,
     HeartbeatMessage,
+    derive_drone_link_key,
+    verify_gs_key_proof,
 )
 from pqc_swarm.networking import (
     SwarmMQTTTransport,
@@ -66,8 +69,11 @@ def main():
     
     mesh_key_hex = os.getenv("SWARM_MESH_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
     mesh_key = bytes.fromhex(mesh_key_hex) if mesh_key_hex else None
+    provision_secret_hex = os.getenv("SWARM_PROVISION_SECRET", "9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100")
+    provision_secret = bytes.fromhex(provision_secret_hex)
+    link_key = derive_drone_link_key(provision_secret, drone_id)
     if mesh_key:
-        logger.info(f"[{drone_id}] 🔐 Swarm Broadcast Mesh Key configured (Wire Confidentiality active).")
+        logger.info(f"[{drone_id}] 🔐 Swarm Broadcast Mesh Key + Pairwise Link Key configured.")
 
     freshness_window = float(os.getenv("FRESHNESS_WINDOW", "30.0"))
     share_assigned = threading.Event()
@@ -84,10 +90,8 @@ def main():
         "alt_max_m": alt_max,
     }
 
-    # Initialize Drone with dummy share initially; real share provided via GS registry or derived
-    # We assign dynamic share index based on hash or container instance
+    # Initialize Drone with dummy share initially; encrypted share provided via GS registry
     node_index = abs(hash(drone_id)) % 1000 + 1
-    # Temporary placeholder share until GS onboard handshake
     drone = DroneNode(
         drone_id=drone_id,
         share=(node_index, 0),
@@ -98,6 +102,7 @@ def main():
         mesh_key=mesh_key,
         freshness_window_sec=freshness_window,
         geofence_bounds=geofence_bounds,
+        link_key=link_key,
     )
 
     transport = SwarmMQTTTransport(
@@ -106,26 +111,46 @@ def main():
         broker_port=broker_port,
     )
 
-    # 1. Handle Registry: GS public key, peer public keys, cluster peer registry, and assigned shares
+    # 1. Handle Registry: Authenticated GS key pinning, encrypted shares, and revocations/rekey
     def on_registry_received(topic: str, data: Dict[str, Any]):
-        # Ground Station announcing its public key
+        # Ground Station announcing its public key (authenticated & pinned)
         if "gs_public_key_hex" in data:
-            gs_pk = bytes.fromhex(data["gs_public_key_hex"])
-            trust_registry.set_gs_public_key(gs_pk)
-            logger.info(f"[{drone_id}] 🔑 Installed Ground Station Public Key.")
+            try:
+                gs_pk = bytes.fromhex(data["gs_public_key_hex"])
+                proof = data.get("gs_key_proof", "")
+                if verify_gs_key_proof(provision_secret, gs_pk, proof):
+                    is_change = trust_registry.gs_public_key != gs_pk
+                    trust_registry.set_gs_public_key(gs_pk)
+                    if is_change:
+                        logger.info(f"[{drone_id}] 🔑 Installed & pinned authenticated Ground Station Public Key.")
+                else:
+                    logger.warning(f"[{drone_id}] 🛡️ Rejected unauthenticated GS public key update.")
+                    transport.publish(TOPIC_TELEMETRY, {
+                        "drone_id": drone_id,
+                        "event": "SECURITY_ALERT",
+                        "alert_type": "ROGUE_GS_KEY_OVERWRITE",
+                        "reason": "Unauthenticated GS key announcement rejected by pin guard",
+                        "timestamp": time.time(),
+                    })
+            except Exception:
+                pass
 
-        # Multi-operator GS keys
+        # Multi-operator GS keys (authenticated)
         if "gs_operators" in data:
-            for op_id, op_pk_hex in data["gs_operators"].items():
-                try:
+            try:
+                op_canonical = json.dumps(data["gs_operators"], sort_keys=True).encode("utf-8")
+                if not verify_gs_key_proof(provision_secret, op_canonical, data.get("gs_operators_proof", "")):
+                    logger.warning(f"[{drone_id}] 🛡️ Rejected unauthenticated GS operator key update.")
+                    return
+                for op_id, op_pk_hex in data["gs_operators"].items():
                     trust_registry.register_gs_operator(op_id, bytes.fromhex(op_pk_hex))
-                except Exception:
-                    pass
-            min_sigs = int(data.get("min_gs_signatures", 1))
-            trust_registry.set_min_gs_signatures(min_sigs)
-            logger.info(f"[{drone_id}] 🔑 Synchronized {len(data['gs_operators'])} GS operator key(s) (min_required={min_sigs}).")
+                min_sigs = int(data.get("min_gs_signatures", 1))
+                trust_registry.set_min_gs_signatures(min_sigs)
+                logger.info(f"[{drone_id}] 🔑 Synchronized {len(data['gs_operators'])} authenticated GS operator key(s) (min_required={min_sigs}).")
+            except Exception:
+                pass
 
-        # Part 2: Signed RevocationNotice broadcast
+        # Signed RevocationNotice + post-revocation ChaCha20-Poly1305 mesh rekeying
         if "revocation_notice" in data:
             try:
                 notice = RevocationNotice.from_dict(data["revocation_notice"])
@@ -140,6 +165,15 @@ def main():
                         "reason": notice.reason,
                         "timestamp": time.time(),
                     })
+                    if drone.last_mesh_rekeyed:
+                        logger.info(f"[{drone_id}] 🔑 Rotated SWARM_MESH_KEY via pairwise ChaCha20-Poly1305 envelope.")
+                        transport.publish(TOPIC_TELEMETRY, {
+                            "drone_id": drone_id,
+                            "event": "SECURITY_ALERT",
+                            "alert_type": "MESH_KEY_ROTATED",
+                            "reason": f"Rotated mesh key after revoking {notice.drone_id}",
+                            "timestamp": time.time(),
+                        })
                     if (
                         drone.rtl_triggered
                         or trust_registry.total_nodes < drone.approval_threshold
@@ -195,13 +229,21 @@ def main():
             except Exception:
                 pass
 
-        # Ground station assigning Shamir share for this drone
-        assigned_shares = data.get("assigned_shares", {})
-        if drone_id in assigned_shares:
-            x, y = assigned_shares[drone_id]
-            drone.share = (int(x), int(y))
-            share_assigned.set()
-            logger.info(f"[{drone_id}] 📦 Received assigned Shamir share (x={x})")
+        # Ground station assigning AEAD-encrypted Shamir share for this drone
+        encrypted_shares = data.get("encrypted_shares", {})
+        if drone_id in encrypted_shares:
+            if drone.receive_encrypted_share(encrypted_shares[drone_id]):
+                share_assigned.set()
+                logger.info(f"[{drone_id}] 🔐 Decrypted & installed assigned Shamir share (x={drone.share[0]})")
+            else:
+                logger.warning(f"[{drone_id}] 🛡️ Failed to decrypt share envelope: {drone.last_rejection_reason}")
+        else:
+            assigned_shares = data.get("assigned_shares", {})
+            if drone_id in assigned_shares:
+                x, y = assigned_shares[drone_id]
+                drone.share = (int(x), int(y))
+                share_assigned.set()
+                logger.info(f"[{drone_id}] 📦 Received assigned Shamir share (x={x})")
 
     # 2. Handle incoming GS command
     def on_command_received(topic: str, data: Dict[str, Any]):

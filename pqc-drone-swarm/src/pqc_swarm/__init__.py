@@ -26,7 +26,14 @@ from pqc_swarm.crypto.sss import (
     reconstruct_secret,
     PRIME,
 )
-from pqc_swarm.crypto.aead import generate_mission_key, encrypt_payload, decrypt_payload
+from pqc_swarm.crypto.aead import (
+    generate_mission_key,
+    encrypt_payload,
+    decrypt_payload,
+    derive_drone_link_key,
+    compute_gs_key_proof,
+    verify_gs_key_proof,
+)
 from pqc_swarm.crypto.anti_replay import AntiReplayFilter
 from pqc_swarm.sim.in_memory_sim import run_decentralized_simulation
 
@@ -52,6 +59,9 @@ __all__ = [
     "generate_mission_key",
     "encrypt_payload",
     "decrypt_payload",
+    "derive_drone_link_key",
+    "compute_gs_key_proof",
+    "verify_gs_key_proof",
     "AntiReplayFilter",
     # Simulation
     "run_decentralized_simulation",

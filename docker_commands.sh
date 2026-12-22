@@ -114,7 +114,13 @@ case "$CMD" in
                 echo ""
                 exit 1
             fi
-            docker run --rm --network swarm-net -v "$PWD/pqc-drone-swarm:/app/pqc-drone-swarm" -e MQTT_BROKER=mqtt-broker pqc-drone-swarm:latest python3 simulate_adversary.py --mode "$MODE" --duration "$DUR" --target "$TARGET"
+            EXTRA_EVAL_ENV=()
+            case "$MODE" in
+                geofence|multi-sig|revoke|churn)
+                    EXTRA_EVAL_ENV=(-e "SWARM_PROVISION_SECRET=${SWARM_PROVISION_SECRET:-9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100}")
+                    ;;
+            esac
+            docker run --rm --network swarm-net -v "$PWD/pqc-drone-swarm:/app/pqc-drone-swarm" -e MQTT_BROKER=mqtt-broker "${EXTRA_EVAL_ENV[@]}" pqc-drone-swarm:latest python3 simulate_adversary.py --mode "$MODE" --duration "$DUR" --target "$TARGET"
         fi
         ;;
 

@@ -20,7 +20,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger("GroundStationDaemon")
 
-from pqc_swarm import GroundStationNode, generate_mission_key, generate_shares
+from pqc_swarm import (
+    GroundStationNode,
+    generate_mission_key,
+    generate_shares,
+    derive_drone_link_key,
+    compute_gs_key_proof,
+)
 from pqc_swarm.networking import (
     SwarmMQTTTransport,
     TOPIC_APPROVALS,
@@ -75,12 +81,15 @@ def main():
     csv_path = os.getenv("BENCHMARK_CSV", "/workspace/benchmark_results.csv")
     json_path = os.getenv("BENCHMARK_JSON", "/workspace/benchmark_results.json")
     mesh_key_hex = os.getenv("SWARM_MESH_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    provision_secret_hex = os.getenv("SWARM_PROVISION_SECRET", "9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100")
+    provision_secret = bytes.fromhex(provision_secret_hex)
 
     if mesh_key_hex:
         logger.info("🔐 Swarm Broadcast Mesh Key active (Wire Confidentiality enabled across swarm).")
 
     logger.info("🛰️ Initializing Ground Station Node...")
     gs = GroundStationNode()
+    gs_key_proof = compute_gs_key_proof(provision_secret, gs.public_key)
 
     transport = SwarmMQTTTransport(
         client_id=f"GROUND_STATION_{secrets.token_hex(4)}",
@@ -102,9 +111,15 @@ def main():
     mission_key_int = int.from_bytes(mission_key, byteorder="big")
 
     def broadcast_registry():
+        encrypted_shares: Dict[str, Dict[str, str]] = {}
+        for d_id, share in assigned_shares.items():
+            if d_id not in gs.drone_link_keys:
+                gs.register_drone_link_key(d_id, derive_drone_link_key(provision_secret, d_id))
+            encrypted_shares[d_id] = gs.encrypt_share_for_drone(d_id, (int(share[0]), int(share[1])))
         transport.publish(TOPIC_REGISTRY, {
-            "assigned_shares": assigned_shares,
+            "encrypted_shares": encrypted_shares,
             "gs_public_key_hex": gs.public_key.hex(),
+            "gs_key_proof": gs_key_proof,
             "peer_registry": dict(registered_drones),
         })
 
@@ -152,6 +167,8 @@ def main():
                 return
             is_new = drone_id not in registered_drones
             registered_drones[drone_id] = pk_hex
+            if drone_id not in gs.drone_link_keys:
+                gs.register_drone_link_key(drone_id, derive_drone_link_key(provision_secret, drone_id))
             if is_new:
                 logger.info(f"[GS] 📋 Registered active drone in swarm: {drone_id} (Total: {len(registered_drones)})")
 
@@ -174,6 +191,7 @@ def main():
     for _ in range(3):
         transport.publish(TOPIC_REGISTRY, {
             "gs_public_key_hex": gs.public_key.hex(),
+            "gs_key_proof": gs_key_proof,
         })
         time.sleep(1)
 
@@ -190,6 +208,7 @@ def main():
         if int(time.time() - wait_start) % 3 == 0:
             transport.publish(TOPIC_REGISTRY, {
                 "gs_public_key_hex": gs.public_key.hex(),
+                "gs_key_proof": gs_key_proof,
             })
         curr = len(registered_drones)
         if expected_drones > 0 and curr >= expected_drones:

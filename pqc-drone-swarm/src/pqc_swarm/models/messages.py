@@ -240,6 +240,7 @@ class RevocationNotice:
     nonce_hex: str
     issuer_id: str = "GS_PRIMARY"
     signature_hex: str = ""
+    rekey_envelopes: Optional[Dict[str, Dict[str, str]]] = None
 
     def canonical_signing_bytes(self) -> bytes:
         data = {
@@ -249,13 +250,15 @@ class RevocationNotice:
             "reason": self.reason,
             "timestamp": self.timestamp,
         }
+        if self.rekey_envelopes:
+            data["rekey_envelopes"] = self.rekey_envelopes
         return json.dumps(data, sort_keys=True).encode("utf-8")
 
     def digest(self) -> bytes:
         return hashlib.sha256(self.canonical_signing_bytes()).digest()
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "drone_id": self.drone_id,
             "reason": self.reason,
             "timestamp": self.timestamp,
@@ -263,6 +266,9 @@ class RevocationNotice:
             "issuer_id": self.issuer_id,
             "signature_hex": self.signature_hex,
         }
+        if self.rekey_envelopes:
+            payload["rekey_envelopes"] = self.rekey_envelopes
+        return payload
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RevocationNotice":
@@ -273,6 +279,7 @@ class RevocationNotice:
             nonce_hex=data["nonce_hex"],
             issuer_id=data.get("issuer_id", "GS_PRIMARY"),
             signature_hex=data.get("signature_hex", ""),
+            rekey_envelopes=data.get("rekey_envelopes"),
         )
 
     def with_signature(self, signature_bytes: bytes) -> "RevocationNotice":
@@ -283,6 +290,7 @@ class RevocationNotice:
             nonce_hex=self.nonce_hex,
             issuer_id=self.issuer_id,
             signature_hex=signature_bytes.hex(),
+            rekey_envelopes=self.rekey_envelopes,
         )
 
 

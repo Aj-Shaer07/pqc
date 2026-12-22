@@ -4,7 +4,7 @@ import time
 import secrets
 from typing import Any, Dict, Optional, Tuple, List
 from pqc_swarm.crypto.falcon import FalconSigner
-from pqc_swarm.crypto.aead import encrypt_payload
+from pqc_swarm.crypto.aead import encrypt_payload, generate_mission_key
 from pqc_swarm.crypto.sss import generate_replacement_share
 from pqc_swarm.models.messages import CommandMessage, RevocationNotice
 
@@ -31,6 +31,27 @@ class GroundStationNode:
         self.operators: Dict[str, Tuple[bytes, bytes]] = operators or {}
         if "OP_COMMANDER" not in self.operators:
             self.operators["OP_COMMANDER"] = (self.private_key, self.public_key)
+
+        # Pairwise 256-bit GS-to-drone AEAD keys (known only to GS and respective drone)
+        self.drone_link_keys: Dict[str, bytes] = {}
+
+    def register_drone_link_key(self, drone_id: str, link_key: Optional[bytes] = None) -> bytes:
+        """Store or generate a unique 32-byte pairwise AEAD link key for drone provisioning and mesh rekeying."""
+        key = link_key if link_key is not None else generate_mission_key()
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError("link_key must be exactly 32 bytes.")
+        self.drone_link_keys[drone_id] = key
+        return key
+
+    def encrypt_share_for_drone(self, drone_id: str, share: Tuple[int, int]) -> Dict[str, str]:
+        """Encrypt a Shamir share coordinate under the recipient drone's pairwise link key."""
+        link_key = self.drone_link_keys.get(drone_id)
+        if not link_key:
+            raise KeyError(f"No pairwise link key registered for {drone_id}.")
+        payload = {"drone_id": drone_id, "x": int(share[0]), "y": int(share[1])}
+        aad = f"PROVISION:{drone_id}".encode("utf-8")
+        nonce, ciphertext = encrypt_payload(link_key, payload, aad=aad)
+        return {"nonce_hex": nonce.hex(), "ciphertext_hex": ciphertext.hex()}
 
     def add_operator(self, operator_id: str, keypair: Optional[Tuple[bytes, bytes]] = None) -> Tuple[bytes, bytes]:
         if keypair is None:
@@ -108,14 +129,43 @@ class GroundStationNode:
         drone_id: str,
         reason: str = "COMPROMISED_OR_ROGUE",
         issuer_id: str = "GS_PRIMARY",
+        new_mesh_key: Optional[bytes] = None,
+        active_drone_ids: Optional[List[str]] = None,
     ) -> Tuple[RevocationNotice, float]:
-        """Issue a Falcon-512 signed RevocationNotice to eject a compromised drone."""
+        """
+        Issue a Falcon-512 signed RevocationNotice to eject a compromised drone.
+        When ``new_mesh_key`` is supplied, individually encrypts the rotated mesh key
+        with ChaCha20-Poly1305 for each remaining drone holding a registered link key.
+        """
+        nonce_hex = secrets.token_hex(8)
+        rekey_envelopes: Optional[Dict[str, Dict[str, str]]] = None
+        if new_mesh_key is not None:
+            if not isinstance(new_mesh_key, bytes) or len(new_mesh_key) != 32:
+                raise ValueError("new_mesh_key must be exactly 32 bytes.")
+            targets = active_drone_ids if active_drone_ids is not None else list(self.drone_link_keys.keys())
+            envelopes: Dict[str, Dict[str, str]] = {}
+            rekey_aad = f"REKEY:{drone_id}:{nonce_hex}".encode("utf-8")
+            for target_id in targets:
+                if target_id == drone_id:
+                    continue
+                k_link = self.drone_link_keys.get(target_id)
+                if k_link:
+                    n_rk, ct_rk = encrypt_payload(
+                        k_link,
+                        {"mesh_key_hex": new_mesh_key.hex(), "revoked_drone_id": drone_id},
+                        aad=rekey_aad,
+                    )
+                    envelopes[target_id] = {"nonce_hex": n_rk.hex(), "ciphertext_hex": ct_rk.hex()}
+            if envelopes:
+                rekey_envelopes = envelopes
+
         unsigned = RevocationNotice(
             drone_id=drone_id,
             reason=reason,
             timestamp=time.time(),
-            nonce_hex=secrets.token_hex(8),
+            nonce_hex=nonce_hex,
             issuer_id=issuer_id,
+            rekey_envelopes=rekey_envelopes,
         )
         sk = self.operators[issuer_id][0] if issuer_id in self.operators else self.private_key
         start = time.perf_counter()

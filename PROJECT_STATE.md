@@ -164,6 +164,7 @@ To ensure strict mathematical and architectural uniformity across all documentat
   - [x] Dynamic onboarding of replacement drones: evaluating existing secret polynomial $f(x)$ over $\mathbb{F}_{2^{521}-1}$ at fresh index $x = n_{\text{new}}$ (`generate_replacement_share`) without altering master key ($K_{\text{mission}}$).
   - [x] Swarm fault tolerance & heartbeat monitoring: active drones $\ge k_a \ge k_s \implies$ mission proceeds (`HeartbeatMessage`, `active_peer_count()`).
   - [x] Autonomous Return-to-Launch (RTL) fail-safe trigger (`check_quorum_collapse()` / `trigger_failsafe_rtl()`) when active drones $< k_a$ or $< k_s$, zeroizing ephemeral shares and emitting `FAILSAFE_ALERT: QUORUM_COLLAPSE`.
+  - [x] Pairwise `ChaCha20-Poly1305` encrypted registry share provisioning (`derive_drone_link_key`, `encrypt_share_for_drone` / `receive_encrypted_share`), HMAC-SHA256 GS/operator key-proof pinning (`verify_gs_key_proof`), and Falcon-512 signed post-revocation `mesh_key` rotation (`RevocationNotice.rekey_envelopes`), verified across `30/30` unit tests (`test_swarm.py`) and `8/8` adversary batteries (`simulate_adversary.py --mode demo`).
 
 ---
 

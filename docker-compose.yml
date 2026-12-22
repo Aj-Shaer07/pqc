@@ -42,6 +42,7 @@ services:
       - DRONE_MEM_LIMIT=${DRONE_MEM_LIMIT:-256m}
       - DRONE_CPU_LIMIT=${DRONE_CPU_LIMIT:-0.50}
       - SWARM_MESH_KEY=${SWARM_MESH_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      - SWARM_PROVISION_SECRET=${SWARM_PROVISION_SECRET:-9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100}
     volumes:
       - ./pqc-drone-swarm:/app/pqc-drone-swarm
       - .:/workspace
@@ -72,6 +73,7 @@ services:
       - PACKET_LOSS=${PACKET_LOSS:-0.0}
       - FRESHNESS_WINDOW=${FRESHNESS_WINDOW:-30.0}
       - SWARM_MESH_KEY=${SWARM_MESH_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      - SWARM_PROVISION_SECRET=${SWARM_PROVISION_SECRET:-9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100}
     volumes:
       - ./pqc-drone-swarm:/app/pqc-drone-swarm
     networks:

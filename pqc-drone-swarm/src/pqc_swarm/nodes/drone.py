@@ -41,6 +41,7 @@ class DroneNode:
         reconstruct_threshold: Optional[int] = None,
         keypair: Optional[Tuple[bytes, bytes]] = None,
         geofence_bounds: Optional[Dict[str, float]] = None,
+        link_key: Optional[bytes] = None,
     ):
         self.drone_id = drone_id
         self.share = share  # (x, y)
@@ -53,7 +54,9 @@ class DroneNode:
         self.signer = signer or FalconSigner(512)
         self.anti_replay = anti_replay or AntiReplayFilter(window_seconds=freshness_window_sec)
         self.mesh_key = mesh_key
+        self.link_key = link_key
         self.geofence_bounds = geofence_bounds
+        self.last_mesh_rekeyed = False
         self._state_lock = threading.RLock()
 
         if keypair is not None:
@@ -548,16 +551,42 @@ class DroneNode:
     # Part 2: Signed Network Revocation, Heartbeat Tracking & Autonomous RTL
     # =========================================================================
 
+    def receive_encrypted_share(self, envelope: Dict[str, str]) -> bool:
+        """Decrypt and install this drone's initial/replacement Shamir share using its pairwise link key."""
+        if not self.link_key or not isinstance(envelope, dict):
+            self.last_rejection_reason = "No pairwise link key or malformed share envelope"
+            return False
+        try:
+            nonce = bytes.fromhex(envelope["nonce_hex"])
+            ciphertext = bytes.fromhex(envelope["ciphertext_hex"])
+            aad = f"PROVISION:{self.drone_id}".encode("utf-8")
+            data = decrypt_payload(self.link_key, nonce, ciphertext, aad=aad)
+            if data.get("drone_id") != self.drone_id:
+                self.last_rejection_reason = "Share envelope drone_id mismatch"
+                return False
+            share = (int(data["x"]), int(data["y"]))
+            if not validate_share(share):
+                self.last_rejection_reason = "Decrypted share out of prime field bounds"
+                return False
+            with self._state_lock:
+                self.share = share
+                self.last_rejection_reason = None
+            return True
+        except Exception as e:
+            self.last_rejection_reason = f"Encrypted share decryption failed: {e}"
+            return False
+
     def trigger_failsafe_rtl(self, reason: str) -> None:
         """
         Autonomous Return-to-Launch fail-safe: abort pending missions and
-        zeroize in-memory Shamir shares and mesh session keys.
+        zeroize in-memory Shamir shares, pairwise link keys, and mesh session keys.
         """
         with self._state_lock:
             self.rtl_triggered = True
             self.failsafe_reason = reason
             self.share = (0, 0)
             self.mesh_key = None
+            self.link_key = None
             self.known_commands.clear()
             self.peer_approvals.clear()
             self.collected_shares.clear()
@@ -570,9 +599,11 @@ class DroneNode:
     ) -> Tuple[bool, float]:
         """
         Verify a GS-signed RevocationNotice, eject the target drone from TrustRegistry,
-        purge its pending votes/shares, and evaluate self/quorum impact.
+        rotate the shared mesh_key if a pairwise rekey envelope is attached,
+        purge the revoked drone's pending votes/shares, and evaluate self/quorum impact.
         """
         start = time.perf_counter()
+        self.last_mesh_rekeyed = False
         rev_identifier = f"REVOKE:{notice.drone_id}:{notice.nonce_hex}"
         is_fresh, reason = self.anti_replay.check_freshness(
             rev_identifier, notice.timestamp, current_time=current_time
@@ -610,6 +641,24 @@ class DroneNode:
                 self.share_contributors[cid].discard(notice.drone_id)
             if notice.drone_id == self.drone_id:
                 self.trigger_failsafe_rtl(f"SELF_REVOKED ({notice.reason})")
+            elif notice.rekey_envelopes and self.drone_id in notice.rekey_envelopes and self.link_key:
+                env = notice.rekey_envelopes[self.drone_id]
+                try:
+                    rekey_aad = f"REKEY:{notice.drone_id}:{notice.nonce_hex}".encode("utf-8")
+                    rk = decrypt_payload(
+                        self.link_key,
+                        bytes.fromhex(env["nonce_hex"]),
+                        bytes.fromhex(env["ciphertext_hex"]),
+                        aad=rekey_aad,
+                    )
+                    new_mk = bytes.fromhex(rk["mesh_key_hex"])
+                    if rk.get("revoked_drone_id") == notice.drone_id and len(new_mk) == 32:
+                        self.mesh_key = new_mk
+                        self.collected_shares.clear()
+                        self.share_contributors.clear()
+                        self.last_mesh_rekeyed = True
+                except Exception:
+                    pass
             self.last_rejection_reason = None
 
         return True, elapsed
