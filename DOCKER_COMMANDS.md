@@ -354,6 +354,7 @@ The empirical testing harness executes six active and passive attack scenarios a
 ```bash
 ./docker_commands.sh attack revoke 15 DRONE_2   # Eject compromised drone via signed RevocationNotice
 ./docker_commands.sh attack churn 15            # Full churn flow: replacement onboarding + revocation + quorum-collapse RTL
+./docker_commands.sh attack byzantine-share 15  # Trusted insider injecting corrupted Shamir y-coordinate (SHA-256 commitment test)
 ```
 Covers mid-mission swarm lifecycle management:
 1. **Cryptographic Node Revocation:** Broadcasts Falcon-512 signed `RevocationNotice` over `swarm/registry`; drones eject the target node from `TrustRegistry` and drop future approvals/shares/heartbeats before signature verification.

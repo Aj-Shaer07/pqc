@@ -33,8 +33,8 @@ show_help() {
     echo "  sim-all                Run full paper benchmarks (all configs, k/n)"
     echo "  up [N] [MEM] [CPUS]    Start multi-container swarm with N drones"
     echo "                         (Defaults: N=$DEFAULT_DRONES, MEM=$DEFAULT_MEMORY, CPUS=$DEFAULT_CPUS)"
-    echo "  attack [demo|eavesdrop|tamper|wrong-key|replay|rogue-gs|geofence|multi-sig|revoke|churn] [DUR] [TARGET]"
-    echo "                         Run Red-Team & Part 2 churn batteries against the swarm (defaults: demo)"
+    echo "  attack [demo|eavesdrop|tamper|wrong-key|replay|rogue-gs|geofence|multi-sig|revoke|churn|byzantine-share] [DUR] [TARGET]"
+    echo "                         Run Red-Team, churn & Byzantine defense batteries against the swarm (defaults: demo)"
     echo "  down                   Stop and remove all swarm containers & network"
     echo "  logs                   Follow real-time logs from all swarm nodes"
     echo "  plot                   Generate all publication-quality comparison and safety defense plots"
@@ -51,6 +51,7 @@ show_help() {
     echo "  ./docker_commands.sh attack demo         # In-memory security & churn battery (all 8 vectors)"
     echo "  ./docker_commands.sh attack revoke 15 DRONE_2 # Signed RevocationNotice + post-revocation drop"
     echo "  ./docker_commands.sh attack churn 15     # Live replacement onboarding, revocation & quorum-collapse RTL"
+    echo "  ./docker_commands.sh attack byzantine-share 15 # Trusted insider injecting corrupted Shamir y-coordinate"
     echo "  ./docker_commands.sh attack geofence 15  # Rogue GS out-of-boundary flight command injection"
     echo "  ./docker_commands.sh attack multi-sig 15 # Multi-operator threshold authorization (2-of-3 combinations)"
     echo "  ./docker_commands.sh attack eavesdrop 30 # Sniff MQTT traffic on running cluster"
@@ -118,6 +119,12 @@ case "$CMD" in
             case "$MODE" in
                 geofence|multi-sig|revoke|churn)
                     EXTRA_EVAL_ENV=(-e "SWARM_PROVISION_SECRET=${SWARM_PROVISION_SECRET:-9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100}")
+                    ;;
+                byzantine-share)
+                    EXTRA_EVAL_ENV=(
+                        -e "SWARM_PROVISION_SECRET=${SWARM_PROVISION_SECRET:-9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100}"
+                        -e "SWARM_MESH_KEY=${SWARM_MESH_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+                    )
                     ;;
             esac
             docker run --rm --network swarm-net -v "$PWD/pqc-drone-swarm:/app/pqc-drone-swarm" -e MQTT_BROKER=mqtt-broker "${EXTRA_EVAL_ENV[@]}" pqc-drone-swarm:latest python3 simulate_adversary.py --mode "$MODE" --duration "$DUR" --target "$TARGET"

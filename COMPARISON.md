@@ -238,14 +238,15 @@ All **8/8 Red-Team & Churn Batteries** passed with **100.0% cryptographic contai
 | **7. Multi-Operator `m`-of-`n` Auth** | Distinct pinned operator Falcon-512 quorum | **PASSED** (`2-of-2` authorized; sub-quorum `1-of-2`, duplicate key replay, hybrid forgery, and corrupted sig rejected) |
 | **8. Dynamic Churn & Fail-Safe RTL** | Signed `RevocationNotice`, pairwise `mesh_key` rotation, `f(6)` encrypted onboarding, `FAILSAFE_RTL` | **PASSED** (`DRONE_3` ejected & captured RAM keys locked out; `DRONE_6` onboarded encrypted at `x=6` with `0` active shares rekeyed; `active=1 < required (ka=4, ks=3)` zeroized shares) |
 
-### 7.2 Live Multi-Container Docker Churn & Revocation Validation (`ka = 3, ks = 3`)
+### 7.2 Live Multi-Container Docker Churn, Revocation & Byzantine Defense (`ka = 3, ks = 3`)
 
 Verified across 5 real drone containers (`pqc-drone-1`..`5`), `pqc_ground_station`, and `pqc_mqtt_broker`:
 
-| Live Command | Replacement Onboarding (Zero Key-Reset) | Live Revocation Alerts (`NODE_REVOKED`) | Pre-Verification Drops (`REVOKED_PEER`) | Autonomous RTL Alerts (`QUORUM_COLLAPSE`) |
+| Live Command | Onboarding & Cryptographic Setup | Live Revocation Alerts (`NODE_REVOKED`) | Ingress Drops (`REVOKED_PEER` / `BYZANTINE_SHARE`) | Autonomous RTL Alerts (`QUORUM_COLLAPSE`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **`./docker_commands.sh attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_5b90`, share `x=4`) | **5 / 5 containers** | **4 / 4 surviving peers** | **1** (`SELF_REVOKED` on target) |
-| **`./docker_commands.sh attack churn 15`** | **YES** (`DRONE_REP_e034`, share `x=7`) | **20** (`5` + `3x5` attrition) | **4 / 4 surviving peers** | **13** (incl. `active=2 < required (ka=3, ks=3)` on `DRONE_db92146c`, `DRONE_c4879793`) |
+| **`./docker_commands.sh attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_5b90`, share `x=4`, zero key-reset) | **5 / 5 containers** | **4 / 4 surviving peers** (`REVOKED_PEER`) | **1** (`SELF_REVOKED` on target) |
+| **`./docker_commands.sh attack churn 15`** | **YES** (`DRONE_REP_e034`, share `x=7`, zero key-reset) | **20** (`5` + `3x5` attrition) | **4 / 4 surviving peers** (`REVOKED_PEER`) | **13** (incl. `active=2 < required (ka=3, ks=3)` on `DRONE_db92146c`, `DRONE_c4879793`) |
+| **`./docker_commands.sh attack byzantine-share 15`** | **YES** (`DRONE_INSIDER_32cc`, encrypted `x=1` + `SHA-256` commit `fbf1413c...`) | — | **5 / 5 containers** (`BYZANTINE_SHARE_REJECTED`) | — |
 
 ---
 

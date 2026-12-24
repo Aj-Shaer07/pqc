@@ -38,6 +38,7 @@ from pqc_swarm import (
     generate_shares,
     generate_replacement_share,
     reconstruct_secret,
+    PRIME,
 )
 from pqc_swarm.crypto.aead import (
     encrypt_payload,
@@ -1226,11 +1227,114 @@ def run_churn(
     return len(revocation_alerts) > 0 and len(revoked_reject_alerts) > 0
 
 
+# =====================================================================
+# SCENARIO 10: LIVE BYZANTINE SHARE CORRUPTION DEFENSE
+# =====================================================================
+def run_byzantine_share(broker_host: str, broker_port: int, duration_sec: int = 15):
+    """
+    Scenario 10: Live Docker Byzantine Share Corruption Defense.
+    1. An insider node boots, announces its genuine Falcon-512 key, and receives a real
+       AEAD-encrypted Shamir share + SHA-256 commitment from pqc_ground_station.
+    2. The insider intentionally corrupts its own y-coordinate, signs it with its valid
+       Falcon-512 key, encrypts it under SWARM_MESH_KEY, and injects it on swarm/shares.
+    3. Verifies live Docker drones detect the tampered y via SHA-256 share commitment
+       at ingress and emit BYZANTINE_SHARE_REJECTED telemetry alerts.
+    """
+    logger.info("=" * 70)
+    logger.info("🛡️ SCENARIO 10: LIVE BYZANTINE SHARE CORRUPTION DEFENSE")
+    logger.info("=" * 70)
+
+    prov_secret = bytes.fromhex(
+        os.getenv("SWARM_PROVISION_SECRET", "9f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100")
+    )
+    mesh_key = bytes.fromhex(
+        os.getenv("SWARM_MESH_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    )
+
+    insider_id = f"DRONE_INSIDER_{secrets.token_hex(2)}"
+    link_key = derive_drone_link_key(prov_secret, insider_id)
+    reg = TrustRegistry()
+    insider = DroneNode(
+        insider_id,
+        (99, 0),
+        threshold=3,
+        trust_registry=reg,
+        mesh_key=mesh_key,
+        link_key=link_key,
+    )
+
+    transport = SwarmMQTTTransport("BYZANTINE_EVALUATOR", broker_host, broker_port)
+    encrypted_envelopes: Dict[str, Dict[str, str]] = {}
+    commitments_seen: Dict[str, str] = {}
+    byzantine_alerts = []
+
+    def on_registry(topic: str, data: Dict[str, Any]):
+        if "encrypted_shares" in data and insider_id in data["encrypted_shares"]:
+            encrypted_envelopes[insider_id] = data["encrypted_shares"][insider_id]
+        if "share_commitments" in data:
+            commitments_seen.update(data["share_commitments"])
+
+    def on_telemetry(topic: str, data: Dict[str, Any]):
+        if data.get("event") == "SECURITY_ALERT" and data.get("alert_type") == "BYZANTINE_SHARE_REJECTED":
+            d_id = data.get("drone_id")
+            reason = data.get("reason")
+            byzantine_alerts.append((d_id, reason))
+            logger.info(f"🛡️ [LIVE DOCKER TELEMETRY] {d_id} blocked Byzantine share: {reason}")
+
+    transport.register_handler(TOPIC_REGISTRY, on_registry)
+    transport.register_handler(TOPIC_TELEMETRY, on_telemetry)
+    transport.connect()
+    time.sleep(2.0)
+
+    logger.info(f"🕵️ [PHASE 1: INSIDER ONBOARDING] Registering {insider_id} to obtain real Falcon trust + SHA-256 commitment...")
+    for _ in range(15):
+        transport.publish(TOPIC_REGISTRY, {
+            "drone_id": insider_id,
+            "public_key_hex": insider.public_key.hex(),
+        })
+        time.sleep(1.5)
+        if insider_id in encrypted_envelopes and insider_id in commitments_seen:
+            break
+
+    if insider_id not in encrypted_envelopes:
+        logger.warning("   ⚠️ Timeout waiting for Ground Station onboarding; ensure cluster is up (./docker_commands.sh up 5).")
+        transport.disconnect()
+        return False
+
+    # Allow live drone containers to finish ingesting broadcast_registry() peer key + commitment
+    time.sleep(1.5)
+
+    assert insider.receive_encrypted_share(encrypted_envelopes[insider_id]), "Failed to decrypt insider share"
+    real_x, real_y = insider.share
+    logger.info(f"   ✅ Onboarded with genuine share (x={real_x}) & pinned SHA-256 commitment {commitments_seen.get(insider_id, '')[:16]}...")
+
+    # Intentionally corrupt y while keeping valid Falcon-512 key and valid SWARM_MESH_KEY
+    corrupted_y = (real_y + 999999) % PRIME
+    insider.share = (real_x, corrupted_y)
+    byz_share = insider.provide_share("cmd-byzantine-share-test")
+
+    logger.info(f"\n⚔️ [PHASE 2: BYZANTINE SHARE INJECTION] Injecting valid-signed, AEAD-encrypted share with corrupted y' for x={real_x}...")
+    transport.publish(TOPIC_SHARES, byz_share.to_dict())
+    time.sleep(min(float(duration_sec), 5.0))
+
+    transport.disconnect()
+
+    logger.info("\n" + "=" * 70)
+    logger.info("📊 BYZANTINE SHARE CORRUPTION DEFENSE REPORT:")
+    logger.info(f"   - Malicious Insider Authenticated (Falcon-512 + AEAD): YES ({insider_id})")
+    logger.info(f"   - Live Commitment Rejections (BYZANTINE_SHARE_REJECTED): {len(byzantine_alerts)}")
+    logger.info("=" * 70)
+    return len(byzantine_alerts) > 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="PQC Swarm Red-Team Adversary Simulator")
     parser.add_argument(
         "--mode",
-        choices=["eavesdrop", "wrong-key", "tamper", "replay", "rogue-gs", "geofence", "multi-sig", "revoke", "churn", "demo"],
+        choices=[
+            "eavesdrop", "wrong-key", "tamper", "replay", "rogue-gs",
+            "geofence", "multi-sig", "revoke", "churn", "byzantine-share", "demo",
+        ],
         default="demo",
         help="Adversary attack mode to simulate",
     )
@@ -1260,6 +1364,8 @@ def main():
         run_churn(args.broker, args.port, args.duration, target_drone=args.target, collapse_quorum=False)
     elif args.mode == "churn":
         run_churn(args.broker, args.port, args.duration, target_drone=args.target, collapse_quorum=True)
+    elif args.mode == "byzantine-share":
+        run_byzantine_share(args.broker, args.port, args.duration)
 
 
 if __name__ == "__main__":

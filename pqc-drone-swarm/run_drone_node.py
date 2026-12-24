@@ -383,7 +383,12 @@ def main():
             logger.info(f"[{drone_id}] 📥 Verified & accepted Shamir share from {share_msg.drone_id} ({enc_tag})")
         else:
             reason = drone.last_rejection_reason or "Verification failed"
-            alert_type = "REVOKED_PEER_REJECTED" if "Revoked" in reason else "SHARE_REJECTED"
+            if "Revoked" in reason:
+                alert_type = "REVOKED_PEER_REJECTED"
+            elif "Byzantine" in reason:
+                alert_type = "BYZANTINE_SHARE_REJECTED"
+            else:
+                alert_type = "SHARE_REJECTED"
             logger.warning(f"[{drone_id}] ❌ Rejected share from {share_msg.drone_id}: {reason}")
             transport.publish(TOPIC_TELEMETRY, {
                 "drone_id": drone_id,
