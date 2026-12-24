@@ -17,6 +17,7 @@ from pqc_swarm.models.messages import (
     ShareMessage,
     RevocationNotice,
     HeartbeatMessage,
+    compute_registry_digest,
 )
 from pqc_swarm.models.registry import TrustRegistry
 
@@ -786,3 +787,51 @@ class DroneNode:
                 self.trigger_failsafe_rtl(reason)
                 return True, reason
             return False, None
+
+    def verify_registry_bundle(
+        self,
+        bundle: Dict[str, Any],
+        current_time: Optional[float] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Verify Falcon-512 signature and anti-replay freshness on a GS registry bundle
+        before trusting peer_registry, share_commitments, or encrypted_shares.
+        """
+        gs_pk = self.trust_registry.gs_public_key
+        if not gs_pk:
+            self.last_rejection_reason = "No pinned GS public key in trust registry"
+            return False, self.last_rejection_reason
+
+        sig_hex = bundle.get("registry_sig_hex")
+        nonce_hex = bundle.get("registry_nonce_hex")
+        ts = bundle.get("registry_timestamp")
+        if (
+            not isinstance(sig_hex, str)
+            or not sig_hex
+            or not isinstance(nonce_hex, str)
+            or not nonce_hex
+            or not isinstance(ts, (int, float))
+        ):
+            self.last_rejection_reason = "Unsigned or malformed registry bundle"
+            return False, self.last_rejection_reason
+
+        reg_identifier = f"REG:{nonce_hex}"
+        is_fresh, reason = self.anti_replay.check_freshness(
+            reg_identifier, float(ts), current_time=current_time
+        )
+        if not is_fresh:
+            self.last_rejection_reason = reason
+            return False, reason
+
+        try:
+            digest = compute_registry_digest(bundle)
+            if not self.signer.verify(gs_pk, digest, bytes.fromhex(sig_hex)):
+                self.last_rejection_reason = "Invalid Ground Station signature on registry bundle"
+                return False, self.last_rejection_reason
+        except Exception:
+            self.last_rejection_reason = "Malformed Ground Station signature on registry bundle"
+            return False, self.last_rejection_reason
+
+        self.anti_replay.record_seen(reg_identifier, float(ts), current_time=current_time)
+        self.last_rejection_reason = None
+        return True, "OK"

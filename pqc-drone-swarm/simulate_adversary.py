@@ -1160,7 +1160,13 @@ def run_churn(
     rep_id = f"DRONE_REP_{secrets.token_hex(2)}"
     logger.info(f"🆕 [PHASE 1: DYNAMIC ONBOARDING] Announcing replacement node {rep_id} to {TOPIC_REGISTRY}...")
     for _ in range(5):
-        transport.publish(TOPIC_REGISTRY, {"drone_id": rep_id, "public_key_hex": rep_pk.hex()})
+        transport.publish(TOPIC_REGISTRY, {
+            "drone_id": rep_id,
+            "public_key_hex": rep_pk.hex(),
+            "join_proof": compute_gs_key_proof(
+                prov_secret, b"JOIN:" + rep_id.encode("utf-8") + b":" + rep_pk
+            ),
+        })
         time.sleep(1.5)
         if rep_id in provisioned_peers and len(discovered_peers) >= 2:
             break
@@ -1291,6 +1297,9 @@ def run_byzantine_share(broker_host: str, broker_port: int, duration_sec: int = 
         transport.publish(TOPIC_REGISTRY, {
             "drone_id": insider_id,
             "public_key_hex": insider.public_key.hex(),
+            "join_proof": compute_gs_key_proof(
+                prov_secret, b"JOIN:" + insider_id.encode("utf-8") + b":" + insider.public_key
+            ),
         })
         time.sleep(1.5)
         if insider_id in encrypted_envelopes and insider_id in commitments_seen:

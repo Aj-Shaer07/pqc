@@ -371,3 +371,11 @@ class HeartbeatMessage:
             signature_hex=signature_bytes.hex(),
         )
 
+
+def compute_registry_digest(bundle: Dict[str, Any]) -> bytes:
+    """Compute canonical SHA-256 digest over a Ground Station registry broadcast excluding its signature."""
+    payload = {k: v for k, v in bundle.items() if k != "registry_sig_hex"}
+    canonical = json.dumps(payload, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(canonical).digest()
+
+

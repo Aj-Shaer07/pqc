@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional, Tuple, List
 from pqc_swarm.crypto.falcon import FalconSigner
 from pqc_swarm.crypto.aead import encrypt_payload, generate_mission_key
 from pqc_swarm.crypto.sss import compute_share_commitment, generate_replacement_share
-from pqc_swarm.models.messages import CommandMessage, RevocationNotice
+from pqc_swarm.models.messages import CommandMessage, RevocationNotice, compute_registry_digest
 
 
 class GroundStationNode:
@@ -198,3 +198,15 @@ class GroundStationNode:
     ) -> Tuple[int, int]:
         """Evaluate existing Shamir polynomial at new_x to onboard a replacement drone with zero rekeying."""
         return generate_replacement_share(existing_shares, new_x)
+
+    def sign_registry_bundle(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Sign a Ground Station registry broadcast (peer_registry, share_commitments, encrypted_shares)
+        with Falcon-512, freshness timestamp, and random nonce to block registry poisoning.
+        """
+        signed = dict(bundle)
+        signed["registry_timestamp"] = time.time()
+        signed["registry_nonce_hex"] = secrets.token_hex(8)
+        digest = compute_registry_digest(signed)
+        signed["registry_sig_hex"] = self.signer.sign(self.private_key, digest).hex()
+        return signed

@@ -1060,6 +1060,49 @@ class TestPQCDroneSwarm(unittest.TestCase):
             self.assertTrue(open_drones[0].receive_share(sh_msg))
         self.assertEqual(open_drones[0].execute_command(cmd2.command_id), payload)
 
+    def test_signed_registry_bundle_and_anti_poisoning(self):
+        """Verify GS Falcon-512 signing on registry bundles rejects unsigned, tampered, forged, and replayed updates."""
+        gs = GroundStationNode()
+        rogue_gs = GroundStationNode()
+        registry = TrustRegistry()
+        registry.set_gs_public_key(gs.public_key)
+
+        drone = DroneNode("DRONE_1", (1, 100), threshold=2, trust_registry=registry)
+        bundle = {
+            "peer_registry": {"DRONE_1": drone.public_key.hex()},
+            "share_commitments": gs.compute_share_commitments({"DRONE_1": (1, 100)}),
+            "encrypted_shares": {},
+        }
+
+        # 1. Valid GS-signed bundle passes
+        signed = gs.sign_registry_bundle(bundle)
+        ok, _ = drone.verify_registry_bundle(signed)
+        self.assertTrue(ok)
+
+        # 2. Replay of identical signed bundle is rejected
+        ok_replay, reason_replay = drone.verify_registry_bundle(signed)
+        self.assertFalse(ok_replay)
+        self.assertIn("Replay", reason_replay)
+
+        # 3. Tampering with share_commitments or peer_registry invalidates GS signature
+        signed_fresh = gs.sign_registry_bundle(bundle)
+        tampered = dict(signed_fresh)
+        tampered["share_commitments"] = {"DRONE_1": "00" * 32}
+        ok_tamper, reason_tamper = drone.verify_registry_bundle(tampered)
+        self.assertFalse(ok_tamper)
+        self.assertIn("Invalid Ground Station signature", reason_tamper)
+
+        # 4. Unsigned registry bundle is rejected
+        ok_unsigned, reason_unsigned = drone.verify_registry_bundle(bundle)
+        self.assertFalse(ok_unsigned)
+        self.assertIn("Unsigned", reason_unsigned)
+
+        # 5. Registry bundle signed by rogue GS is rejected
+        rogue_signed = rogue_gs.sign_registry_bundle(bundle)
+        ok_rogue, reason_rogue = drone.verify_registry_bundle(rogue_signed)
+        self.assertFalse(ok_rogue)
+        self.assertIn("Invalid Ground Station signature", reason_rogue)
+
 
 if __name__ == "__main__":
     unittest.main()

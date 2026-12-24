@@ -26,6 +26,7 @@ from pqc_swarm import (
     RevocationNotice,
     HeartbeatMessage,
     derive_drone_link_key,
+    compute_gs_key_proof,
     verify_gs_key_proof,
 )
 from pqc_swarm.networking import (
@@ -211,53 +212,65 @@ def main():
             except Exception:
                 pass
 
-        # Synchronize full cluster peer registry broadcasted by Ground Station
-        if "peer_registry" in data:
-            synced_count = 0
-            for peer_id, peer_pk_hex in data["peer_registry"].items():
-                if peer_id != drone_id:
+        # Synchronize signed cluster updates (peer_registry, share_commitments, encrypted_shares)
+        has_gs_bundle = any(
+            k in data for k in ("peer_registry", "share_commitments", "encrypted_shares")
+        )
+        if has_gs_bundle:
+            reg_ok, reg_reason = drone.verify_registry_bundle(data)
+            if not reg_ok:
+                logger.warning(f"[{drone_id}] 🛡️ Rejected untrusted registry bundle: {reg_reason}")
+                transport.publish(TOPIC_TELEMETRY, {
+                    "drone_id": drone_id,
+                    "event": "SECURITY_ALERT",
+                    "alert_type": "UNTRUSTED_REGISTRY_UPDATE",
+                    "reason": reg_reason,
+                    "timestamp": time.time(),
+                })
+            else:
+                if "peer_registry" in data:
+                    synced_count = 0
+                    for peer_id, peer_pk_hex in data["peer_registry"].items():
+                        if peer_id != drone_id and not trust_registry.is_revoked(peer_id):
+                            try:
+                                peer_pk = bytes.fromhex(peer_pk_hex)
+                                trust_registry.register_drone(peer_id, peer_pk)
+                                synced_count += 1
+                            except Exception:
+                                pass
+                    if synced_count > 0:
+                        logger.info(f"[{drone_id}] 🤝 Synchronized {synced_count} peer drone(s) from signed cluster registry.")
+
+                if "share_commitments" in data:
                     try:
-                        peer_pk = bytes.fromhex(peer_pk_hex)
-                        trust_registry.register_drone(peer_id, peer_pk)
-                        synced_count += 1
+                        trust_registry.set_share_commitments(data["share_commitments"])
                     except Exception:
                         pass
-            if synced_count > 0:
-                logger.info(f"[{drone_id}] 🤝 Synchronized {synced_count} peer drone(s) from cluster registry.")
 
-        # Synchronize SHA-256 share commitments against Byzantine share corruption
-        if "share_commitments" in data:
-            try:
-                trust_registry.set_share_commitments(data["share_commitments"])
-            except Exception:
-                pass
+                encrypted_shares = data.get("encrypted_shares", {})
+                if drone_id in encrypted_shares:
+                    if drone.receive_encrypted_share(encrypted_shares[drone_id]):
+                        share_assigned.set()
+                        logger.info(f"[{drone_id}] 🔐 Decrypted & installed assigned Shamir share (x={drone.share[0]})")
+                    else:
+                        logger.warning(f"[{drone_id}] 🛡️ Failed to decrypt share envelope: {drone.last_rejection_reason}")
 
-        # Peer drone announcing its public key directly
+        # Peer drone announcing its public key directly (authenticated by join_proof)
         peer_id = data.get("drone_id")
         peer_pk_hex = data.get("public_key_hex")
         if peer_id and peer_pk_hex and peer_id != drone_id:
             try:
                 peer_pk = bytes.fromhex(peer_pk_hex)
-                trust_registry.register_drone(peer_id, peer_pk)
-                logger.info(f"[{drone_id}] 🤝 Registered peer drone: {peer_id}")
+                join_msg = b"JOIN:" + peer_id.encode("utf-8") + b":" + peer_pk
+                if trust_registry.is_revoked(peer_id):
+                    logger.warning(f"[{drone_id}] 🛡️ Ignored direct peer announce from revoked drone {peer_id}")
+                elif not verify_gs_key_proof(provision_secret, join_msg, data.get("join_proof", "")):
+                    logger.warning(f"[{drone_id}] 🛡️ Rejected unauthenticated direct peer join for {peer_id}")
+                else:
+                    trust_registry.register_drone(peer_id, peer_pk)
+                    logger.info(f"[{drone_id}] 🤝 Registered authenticated peer drone: {peer_id}")
             except Exception:
                 pass
-
-        # Ground station assigning AEAD-encrypted Shamir share for this drone
-        encrypted_shares = data.get("encrypted_shares", {})
-        if drone_id in encrypted_shares:
-            if drone.receive_encrypted_share(encrypted_shares[drone_id]):
-                share_assigned.set()
-                logger.info(f"[{drone_id}] 🔐 Decrypted & installed assigned Shamir share (x={drone.share[0]})")
-            else:
-                logger.warning(f"[{drone_id}] 🛡️ Failed to decrypt share envelope: {drone.last_rejection_reason}")
-        else:
-            assigned_shares = data.get("assigned_shares", {})
-            if drone_id in assigned_shares:
-                x, y = assigned_shares[drone_id]
-                drone.share = (int(x), int(y))
-                share_assigned.set()
-                logger.info(f"[{drone_id}] 📦 Received assigned Shamir share (x={x})")
 
     # 2. Handle incoming GS command
     def on_command_received(topic: str, data: Dict[str, Any]):
@@ -432,6 +445,9 @@ def main():
         transport.publish(TOPIC_REGISTRY, {
             "drone_id": drone_id,
             "public_key_hex": drone.public_key.hex(),
+            "join_proof": compute_gs_key_proof(
+                provision_secret, b"JOIN:" + drone_id.encode("utf-8") + b":" + drone.public_key
+            ),
         })
         share_assigned.wait(timeout=2.0)
     logger.info(f"[{drone_id}] 🤝 Handshake confirmed by Ground Station on {TOPIC_REGISTRY}")

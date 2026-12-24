@@ -22,10 +22,14 @@ logger = logging.getLogger("GroundStationDaemon")
 
 from pqc_swarm import (
     GroundStationNode,
+    TrustRegistry,
+    AntiReplayFilter,
+    RevocationNotice,
     generate_mission_key,
     generate_shares,
     derive_drone_link_key,
     compute_gs_key_proof,
+    verify_gs_key_proof,
 )
 from pqc_swarm.networking import (
     SwarmMQTTTransport,
@@ -102,6 +106,10 @@ def main():
     assigned_shares: Dict[str, Any] = {}
     shares_initialized = False
     acknowledged_drones = set()
+    trusted_gs_keys = {gs.public_key}
+    gs_trust_registry = TrustRegistry()
+    gs_trust_registry.set_gs_public_key(gs.public_key)
+    gs_anti_replay = AntiReplayFilter(window_seconds=float(os.getenv("FRESHNESS_WINDOW", "30.0")))
 
     # Per-command tracking for benchmark mode
     active_command_id = None
@@ -110,6 +118,52 @@ def main():
     mission_key = generate_mission_key()
     mission_key_int = int.from_bytes(mission_key, byteorder="big")
 
+    def _verify_revocation_notice(notice: RevocationNotice) -> tuple[bool, str]:
+        rev_id = f"GS_REV:{notice.drone_id}:{notice.nonce_hex}"
+        is_fresh, reason = gs_anti_replay.check_freshness(rev_id, notice.timestamp)
+        if not is_fresh:
+            return False, reason
+
+        digest = notice.digest()
+        if notice.gs_signatures and gs_trust_registry.gs_operators:
+            valid_ops = set()
+            for op_id, sig_hex in notice.gs_signatures:
+                if op_id in valid_ops:
+                    continue
+                op_pk = gs_trust_registry.get_gs_operator_key(op_id)
+                if not op_pk:
+                    continue
+                try:
+                    if gs.signer.verify(op_pk, digest, bytes.fromhex(sig_hex)):
+                        valid_ops.add(op_id)
+                except Exception:
+                    pass
+            if len(valid_ops) >= gs_trust_registry.min_gs_signatures:
+                gs_anti_replay.record_seen(rev_id, notice.timestamp)
+                return True, "OK"
+            return False, f"Insufficient GS operator signatures ({len(valid_ops)}/{gs_trust_registry.min_gs_signatures})"
+
+        if not notice.signature_hex:
+            return False, "Missing signature on RevocationNotice"
+        try:
+            sig_bytes = bytes.fromhex(notice.signature_hex)
+        except Exception:
+            return False, "Malformed signature hex on RevocationNotice"
+
+        candidate_keys = list(trusted_gs_keys)
+        op_pk = gs_trust_registry.get_gs_operator_key(notice.issuer_id) if notice.issuer_id else None
+        if op_pk and op_pk not in candidate_keys:
+            candidate_keys.insert(0, op_pk)
+
+        for pk in candidate_keys:
+            try:
+                if gs.signer.verify(pk, digest, sig_bytes):
+                    gs_anti_replay.record_seen(rev_id, notice.timestamp)
+                    return True, "OK"
+            except Exception:
+                continue
+        return False, "Untrusted or invalid Falcon-512 signature on RevocationNotice"
+
     def broadcast_registry():
         encrypted_shares: Dict[str, Dict[str, str]] = {}
         for d_id, share in assigned_shares.items():
@@ -117,13 +171,13 @@ def main():
                 gs.register_drone_link_key(d_id, derive_drone_link_key(provision_secret, d_id))
             encrypted_shares[d_id] = gs.encrypt_share_for_drone(d_id, (int(share[0]), int(share[1])))
         share_commitments = gs.compute_share_commitments(assigned_shares) if assigned_shares else {}
-        transport.publish(TOPIC_REGISTRY, {
+        transport.publish(TOPIC_REGISTRY, gs.sign_registry_bundle({
             "encrypted_shares": encrypted_shares,
             "share_commitments": share_commitments,
             "gs_public_key_hex": gs.public_key.hex(),
             "gs_key_proof": gs_key_proof,
             "peer_registry": dict(registered_drones),
-        })
+        }))
 
     def on_telemetry(topic: str, data: Dict[str, Any]):
         drone_id = data.get("drone_id")
@@ -153,17 +207,50 @@ def main():
             round_acks[drone_id] = metrics
 
     def on_registry(topic: str, data: Dict[str, Any]):
+        if "gs_public_key_hex" in data:
+            try:
+                cand_pk = bytes.fromhex(data["gs_public_key_hex"])
+                if verify_gs_key_proof(provision_secret, cand_pk, data.get("gs_key_proof", "")):
+                    trusted_gs_keys.add(cand_pk)
+            except Exception:
+                pass
+
+        if "gs_operators" in data:
+            try:
+                op_canonical = json.dumps(data["gs_operators"], sort_keys=True).encode("utf-8")
+                if verify_gs_key_proof(provision_secret, op_canonical, data.get("gs_operators_proof", "")):
+                    for op_id, op_pk_hex in data["gs_operators"].items():
+                        gs_trust_registry.register_gs_operator(op_id, bytes.fromhex(op_pk_hex))
+                    gs_trust_registry.set_min_gs_signatures(int(data.get("min_gs_signatures", 1)))
+            except Exception:
+                pass
+
         if "revocation_notice" in data:
-            rev_id = data["revocation_notice"].get("drone_id")
-            if rev_id:
-                revoked_drones.add(rev_id)
-                registered_drones.pop(rev_id, None)
-                logger.warning(f"[GS] 🚫 Tracked revocation of {rev_id}")
+            try:
+                notice = RevocationNotice.from_dict(data["revocation_notice"])
+                rev_ok, rev_reason = _verify_revocation_notice(notice)
+                if rev_ok:
+                    revoked_drones.add(notice.drone_id)
+                    registered_drones.pop(notice.drone_id, None)
+                    logger.warning(f"[GS] 🚫 Verified & tracked revocation of {notice.drone_id}")
+                else:
+                    logger.warning(f"[GS] 🛡️ Rejected forged/unauthenticated revocation notice: {rev_reason}")
+            except Exception as e:
+                logger.warning(f"[GS] 🛡️ Rejected malformed revocation notice: {e}")
             return
 
         drone_id = data.get("drone_id")
         pk_hex = data.get("public_key_hex")
         if drone_id and pk_hex:
+            try:
+                pk_bytes = bytes.fromhex(pk_hex)
+            except Exception:
+                logger.warning(f"[GS] 🛡️ Rejected malformed public key from {drone_id}")
+                return
+            join_msg = b"JOIN:" + drone_id.encode("utf-8") + b":" + pk_bytes
+            if not verify_gs_key_proof(provision_secret, join_msg, data.get("join_proof", "")):
+                logger.warning(f"[GS] 🛡️ Rejected unauthenticated join announcement from {drone_id}")
+                return
             if drone_id in revoked_drones:
                 logger.warning(f"[GS] 🛡️ Ignoring registration from revoked drone {drone_id}")
                 return
