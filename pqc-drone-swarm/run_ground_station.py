@@ -143,6 +143,13 @@ def main():
                 return True, "OK"
             return False, f"Insufficient GS operator signatures ({len(valid_ops)}/{gs_trust_registry.min_gs_signatures})"
 
+        if gs_trust_registry.min_gs_signatures > 1:
+            return (
+                False,
+                f"Multi-operator authorization required ({gs_trust_registry.min_gs_signatures} operators), "
+                "but revocation notice only has a single signature",
+            )
+
         if not notice.signature_hex:
             return False, "Missing signature on RevocationNotice"
         try:

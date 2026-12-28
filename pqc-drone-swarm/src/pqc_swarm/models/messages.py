@@ -105,6 +105,7 @@ class ApprovalMessage:
     drone_id: str
     timestamp: float
     signature_hex: str
+    command_digest_hex: str = ""
 
     def canonical_signing_bytes(self) -> bytes:
         data = {
@@ -112,18 +113,23 @@ class ApprovalMessage:
             "drone_id": self.drone_id,
             "timestamp": self.timestamp,
         }
+        if self.command_digest_hex:
+            data["command_digest_hex"] = self.command_digest_hex
         return json.dumps(data, sort_keys=True).encode("utf-8")
 
     def digest(self) -> bytes:
         return hashlib.sha256(self.canonical_signing_bytes()).digest()
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             "command_id": self.command_id,
             "drone_id": self.drone_id,
             "timestamp": self.timestamp,
             "signature_hex": self.signature_hex,
         }
+        if self.command_digest_hex:
+            d["command_digest_hex"] = self.command_digest_hex
+        return d
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ApprovalMessage":
@@ -132,6 +138,7 @@ class ApprovalMessage:
             drone_id=data["drone_id"],
             timestamp=float(data["timestamp"]),
             signature_hex=data["signature_hex"],
+            command_digest_hex=data.get("command_digest_hex", ""),
         )
 
 

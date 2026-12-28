@@ -1,0 +1,197 @@
+(* ============================================================================
+ * ProVerif Model 2: HMAC Bootstrap, Signed Registry & 2-of-3 Multi-Operator GS
+ * ============================================================================
+ * Companion to `pqc_swarm.pv` (runtime consensus, secrecy & Epoch-2 execution).
+ *
+ * Formally verifies (ProVerif 2.05, <1s):
+ *   B1: Bootstrap secret K_prov stays confidential
+ *   B2: Drones ONLY pin authentic GS & operator public keys (gs_key_proof,
+ *       gs_operators_proof — defeats rogue GS key overwrite attacks)
+ *   B3: Ground Station ONLY accepts authentic drone joins (join_proof)
+ *   B4: Drones ONLY accept Falcon-512 signed registry bundles (blocks poisoning)
+ *   B5: 2-of-3 multi-operator quorum (op1, op2 honest; op3 COMPROMISED):
+ *       - Blocks 1-of-3 (op3 alone)
+ *       - Blocks duplicate-operator replay (oa = ob = op3)
+ *       - Blocks hybrid forgery (op3 + forged op1/op2)
+ *       - Holds for BOTH Mission Commands AND Revocation Notices!
+ *   B6: Reachability sanity checks (FALSE = reachable, non-vacuous model)
+ *
+ * Negative Test (2-of-3 Threshold Sanity):
+ *   Uncomment `out(c_reg, sk_op2);` -> B5a/B5b flip to FALSE, proving the
+ *   2-of-3 quorum genuinely relies on <2 compromised operators.
+ * ============================================================================ *)
+
+free c_boot: channel.
+free c_reg: channel.
+free c_cmd: channel.
+
+type skey.
+type pkey.
+type symkey.
+type nonce.
+type op_id.
+type drone_id.
+type cmd_id.
+type reg_id.
+type timestamp.
+
+const op1: op_id.
+const op2: op_id.
+const op3: op_id.
+const d1: drone_id.
+const d2: drone_id.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+fun hmac(bitstring, symkey): bitstring.
+
+reduc forall m: bitstring, sk: skey; checksign(sign(m, sk), m, pk(sk)) = true.
+reduc forall m: bitstring, k: symkey; check_hmac(hmac(m, k), m, k) = true.
+
+(* Distinct 2-of-3 multi-operator verifier: no rewrite rule exists for oa = ob! *)
+reduc forall m: bitstring, s1: skey, s2: skey, p3: pkey;
+      check_2of3(op1, sign(m, s1), op2, sign(m, s2), m, pk(s1), pk(s2), p3) = true;
+      forall m: bitstring, s1: skey, s2: skey, p3: pkey;
+      check_2of3(op2, sign(m, s2), op1, sign(m, s1), m, pk(s1), pk(s2), p3) = true;
+      forall m: bitstring, s1: skey, s3: skey, p2: pkey;
+      check_2of3(op1, sign(m, s1), op3, sign(m, s3), m, pk(s1), p2, pk(s3)) = true;
+      forall m: bitstring, s1: skey, s3: skey, p2: pkey;
+      check_2of3(op3, sign(m, s3), op1, sign(m, s1), m, pk(s1), p2, pk(s3)) = true;
+      forall m: bitstring, s2: skey, s3: skey, p1: pkey;
+      check_2of3(op2, sign(m, s2), op3, sign(m, s3), m, p1, pk(s2), pk(s3)) = true;
+      forall m: bitstring, s2: skey, s3: skey, p1: pkey;
+      check_2of3(op3, sign(m, s3), op2, sign(m, s2), m, p1, pk(s2), pk(s3)) = true.
+
+fun tag_gs_proof(pkey): bitstring [data].
+fun tag_ops_proof(pkey, pkey, pkey): bitstring [data].
+fun tag_join_proof(drone_id, pkey): bitstring [data].
+fun tag_reg_bundle(reg_id, timestamp, nonce, pkey, pkey): bitstring [data].
+fun tag_cmd(cmd_id, timestamp, bitstring): bitstring [data].
+fun tag_rev(drone_id, timestamp, nonce): bitstring [data].
+
+free K_prov: symkey [private].
+
+event GSAnnouncedKey(pkey).
+event GSAnnouncedOps(pkey, pkey, pkey).
+event DronePinnedGS(drone_id, pkey).
+event DronePinnedOps(drone_id, pkey, pkey, pkey).
+event DroneJoined(drone_id, pkey).
+event GSAcceptedJoin(drone_id, pkey).
+event GSRegisteredBundle(reg_id, timestamp, nonce, pkey, pkey).
+event DroneAcceptedRegistry(drone_id, reg_id, timestamp, nonce, pkey, pkey).
+event GSDispatched2of3(cmd_id, timestamp, bitstring).
+event DroneAccepted2of3Cmd(drone_id, cmd_id, timestamp, bitstring).
+event GSRevoked2of3(drone_id, timestamp, nonce).
+event DroneAccepted2of3Rev(drone_id, drone_id, timestamp, nonce).
+
+(* ---- Queries ---- *)
+(* B1: Bootstrap secret secrecy *)
+query attacker(K_prov).
+
+(* B2: GS & Operator key-pinning authenticity *)
+query d: drone_id, p: pkey;
+      event(DronePinnedGS(d, p)) ==> event(GSAnnouncedKey(p)).
+query d: drone_id, p1: pkey, p2: pkey, p3: pkey;
+      event(DronePinnedOps(d, p1, p2, p3)) ==> event(GSAnnouncedOps(p1, p2, p3)).
+
+(* B3: Peer join authenticity *)
+query p: pkey; event(GSAcceptedJoin(d1, p)) ==> event(DroneJoined(d1, p)).
+query p: pkey; event(GSAcceptedJoin(d2, p)) ==> event(DroneJoined(d2, p)).
+
+(* B4: Signed registry bundle authenticity (blocks registry poisoning) *)
+query d: drone_id, rid: reg_id, ts: timestamp, n: nonce, p1: pkey, p2: pkey;
+      event(DroneAcceptedRegistry(d, rid, ts, n, p1, p2)) ==>
+      event(GSRegisteredBundle(rid, ts, n, p1, p2)).
+
+(* B5: 2-of-3 multi-operator quorum authentication (with op3 compromised!) *)
+query d: drone_id, cid: cmd_id, ts: timestamp, ct: bitstring;
+      event(DroneAccepted2of3Cmd(d, cid, ts, ct)) ==> event(GSDispatched2of3(cid, ts, ct)).
+query d: drone_id, target: drone_id, ts: timestamp, n: nonce;
+      event(DroneAccepted2of3Rev(d, target, ts, n)) ==> event(GSRevoked2of3(target, ts, n)).
+
+(* B6: Reachability sanity checks (FALSE = reachable, non-vacuous!) *)
+query d: drone_id, rid: reg_id, ts: timestamp, n: nonce, p1: pkey, p2: pkey;
+      event(DroneAcceptedRegistry(d, rid, ts, n, p1, p2)).
+query d: drone_id, cid: cmd_id, ts: timestamp, ct: bitstring;
+      event(DroneAccepted2of3Cmd(d, cid, ts, ct)).
+query d: drone_id, target: drone_id, ts: timestamp, n: nonce;
+      event(DroneAccepted2of3Rev(d, target, ts, n)).
+
+let GS(sk_gs: skey, sk_o1: skey, sk_o2: skey, pko1: pkey, pko2: pkey, pko3: pkey) =
+    let pk_gs = pk(sk_gs) in
+    event GSAnnouncedKey(pk_gs);
+    out(c_boot, (pk_gs, hmac(tag_gs_proof(pk_gs), K_prov)));
+    event GSAnnouncedOps(pko1, pko2, pko3);
+    out(c_boot, (pko1, pko2, pko3, hmac(tag_ops_proof(pko1, pko2, pko3), K_prov)));
+
+    in(c_boot, (=d1, pk1: pkey, jp1: bitstring));
+    if check_hmac(jp1, tag_join_proof(d1, pk1), K_prov) = true then
+    event GSAcceptedJoin(d1, pk1);
+    in(c_boot, (=d2, pk2: pkey, jp2: bitstring));
+    if check_hmac(jp2, tag_join_proof(d2, pk2), K_prov) = true then
+    event GSAcceptedJoin(d2, pk2);
+
+    new rid: reg_id; new ts_r: timestamp; new n_r: nonce;
+    let rbody = tag_reg_bundle(rid, ts_r, n_r, pk1, pk2) in
+    event GSRegisteredBundle(rid, ts_r, n_r, pk1, pk2);
+    out(c_reg, (rid, ts_r, n_r, pk1, pk2, sign(rbody, sk_gs)));
+
+    !(
+        new cid: cmd_id; new ts: timestamp; new ct: bitstring;
+        let m = tag_cmd(cid, ts, ct) in
+        event GSDispatched2of3(cid, ts, ct);
+        out(c_cmd, (cid, ts, ct, op1, sign(m, sk_o1), op2, sign(m, sk_o2)))
+    ) | (
+        new ts_v: timestamp; new n_v: nonce;
+        let rv = tag_rev(d2, ts_v, n_v) in
+        event GSRevoked2of3(d2, ts_v, n_v);
+        out(c_reg, (d2, ts_v, n_v, op1, sign(rv, sk_o1), op2, sign(rv, sk_o2)))
+    ).
+
+let Drone(me: drone_id, my_sk: skey) =
+    let my_pk = pk(my_sk) in
+    in(c_boot, (pk_gs: pkey, gs_pf: bitstring));
+    if check_hmac(gs_pf, tag_gs_proof(pk_gs), K_prov) = true then
+    event DronePinnedGS(me, pk_gs);
+
+    in(c_boot, (pko1: pkey, pko2: pkey, pko3: pkey, ops_pf: bitstring));
+    if check_hmac(ops_pf, tag_ops_proof(pko1, pko2, pko3), K_prov) = true then
+    event DronePinnedOps(me, pko1, pko2, pko3);
+
+    event DroneJoined(me, my_pk);
+    out(c_boot, (me, my_pk, hmac(tag_join_proof(me, my_pk), K_prov)));
+
+    in(c_reg, (rid: reg_id, ts_r: timestamp, n_r: nonce, p1: pkey, p2: pkey, rsig: bitstring));
+    if checksign(rsig, tag_reg_bundle(rid, ts_r, n_r, p1, p2), pk_gs) = true then
+    event DroneAcceptedRegistry(me, rid, ts_r, n_r, p1, p2);
+
+    (
+        in(c_cmd, (cid: cmd_id, ts: timestamp, ct: bitstring, oa: op_id, sa: bitstring, ob: op_id, sb: bitstring));
+        if check_2of3(oa, sa, ob, sb, tag_cmd(cid, ts, ct), pko1, pko2, pko3) = true then
+        event DroneAccepted2of3Cmd(me, cid, ts, ct)
+    ) | (
+        in(c_reg, (target: drone_id, ts_v: timestamp, n_v: nonce, roa: op_id, rsa: bitstring, rob: op_id, rsb: bitstring));
+        if check_2of3(roa, rsa, rob, rsb, tag_rev(target, ts_v, n_v), pko1, pko2, pko3) = true then
+        event DroneAccepted2of3Rev(me, target, ts_v, n_v)
+    ).
+
+process
+    new sk_gs: skey;
+    new sk_o1: skey; let pko1 = pk(sk_o1) in
+    new sk_o2: skey; let pko2 = pk(sk_o2) in
+    new sk_o3: skey; let pko3 = pk(sk_o3) in
+    new sk1: skey;
+    new sk2: skey;
+
+    (* 1 of 3 operators compromised (sk_o3) — quorum must hold! *)
+    out(c_reg, sk_o3);
+
+    (* Threshold sanity test: uncomment to confirm B5 flips FALSE when 2/3 ops leak:
+     *   out(c_reg, sk_o2);
+     *)
+
+    (
+        GS(sk_gs, sk_o1, sk_o2, pko1, pko2, pko3)
+      | Drone(d1, sk1)
+      | Drone(d2, sk2)
+    )

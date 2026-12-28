@@ -1,0 +1,285 @@
+(* ============================================================================
+ * ProVerif Model 1: Runtime Consensus, Secrecy, Rekeying & Epoch-2 Execution
+ * ============================================================================
+ * Companion Model 2 (`pqc_swarm_bootstrap_quorum.pv`) formally verifies:
+ *   HMAC-SHA256 bootstrap proofs, peer joins, signed registry bundles, and
+ *   2-of-3 multi-operator GS quorum (with op3 compromised).
+ *
+ * Proves end-to-end (ProVerif 2.05, <1s):
+ *   Q1: Epoch-1 secrecy (K_mission, mission_payload) under Dolev-Yao + offline s3
+ *   Q2: Post-revocation / Epoch-2 secrecy (K_mesh_new, K_mission_post,
+ *       post_rev_payload) even when captured d3 leaks sk3, kl3, s3 (and K_mesh!)
+ *   Q3: GS -> Drone command origin auth & per-recipient injectivity
+ *   Q4: Non-frameability & command_digest binding on honest peer approvals
+ *   Q5: Authentic revocation & pairwise rekeying + per-recipient injectivity
+ *   Q6: Full Epoch-1, Revocation/Rekey, and Epoch-2 execution reachability
+ *
+ * Negative Test (Active Insider Caveat):
+ *   Uncomment `out(c_reg, K_mesh);` -> Q1 flips to FALSE (attack trace found!),
+ *   while Q2-Q5 ALL stay TRUE.
+ * ============================================================================ *)
+
+free c_cmd: channel.
+free c_app: channel.
+free c_share: channel.
+free c_reg: channel.
+
+type skey.
+type pkey.
+type symkey.
+type nonce.
+type share.
+type share_idx.
+type drone_id.
+type cmd_id.
+type timestamp.
+type commit.
+type epoch.
+
+const e1: epoch.
+const e2: epoch.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, sk: skey; checksign(sign(m, sk), m, pk(sk)) = true.
+
+fun aead_enc(bitstring, symkey, nonce, bitstring): bitstring.
+reduc forall m: bitstring, k: symkey, n: nonce, ad: bitstring;
+      aead_dec(aead_enc(m, k, n, ad), k, n, ad) = m.
+
+fun hash_commit(drone_id, share_idx, share): commit.
+fun cmd_digest(bitstring): bitstring.
+fun kdf_link(symkey, drone_id): symkey.
+
+fun make_share(symkey, bitstring, share_idx): share [private].
+
+const x1: share_idx.
+const x2: share_idx.
+const x3: share_idx.
+
+reduc forall k: symkey, r: bitstring;
+      reconstruct(make_share(k, r, x1), make_share(k, r, x2)) = k;
+      forall k: symkey, r: bitstring;
+      reconstruct(make_share(k, r, x2), make_share(k, r, x1)) = k;
+      forall k: symkey, r: bitstring;
+      reconstruct(make_share(k, r, x1), make_share(k, r, x3)) = k;
+      forall k: symkey, r: bitstring;
+      reconstruct(make_share(k, r, x3), make_share(k, r, x1)) = k;
+      forall k: symkey, r: bitstring;
+      reconstruct(make_share(k, r, x2), make_share(k, r, x3)) = k;
+      forall k: symkey, r: bitstring;
+      reconstruct(make_share(k, r, x3), make_share(k, r, x2)) = k.
+
+fun tag_cmd_aad(cmd_id, timestamp): bitstring [data].
+fun tag_cmd(epoch, cmd_id, timestamp, nonce, bitstring, bitstring): bitstring [data].
+fun tag_app(epoch, cmd_id, drone_id, timestamp, bitstring): bitstring [data].
+fun tag_share_pt(share_idx, share): bitstring [data].
+fun tag_share_aad(epoch, cmd_id, drone_id, timestamp): bitstring [data].
+fun tag_share_enc(epoch, cmd_id, drone_id, timestamp, nonce, bitstring): bitstring [data].
+fun tag_prov_aad(epoch, drone_id): bitstring [data].
+fun tag_prov_pt(drone_id, share_idx, share): bitstring [data].
+fun tag_rekey_envs(bitstring, bitstring): bitstring [data].
+fun tag_rev(drone_id, timestamp, nonce, bitstring): bitstring [data].
+fun tag_rekey_aad(drone_id, nonce): bitstring [data].
+fun tag_rekey_pt(symkey, drone_id): bitstring [data].
+
+const d1: drone_id.
+const d2: drone_id.
+const d3: drone_id.
+
+free K_prov: symkey [private].
+free K_mission: symkey [private].
+free K_mission_post: symkey [private].
+free poly_r: bitstring [private].
+free poly_r_post: bitstring [private].
+free K_mesh: symkey [private].
+free K_mesh_new: symkey [private].
+free mission_payload: bitstring [private].
+free post_rev_payload: bitstring [private].
+
+table rotated_mesh(drone_id, symkey).
+
+event GSDispatched(cmd_id, timestamp, nonce, bitstring).
+event GSDispatchedTo(drone_id, cmd_id, timestamp, nonce, bitstring).
+event DroneVerifiedGS(drone_id, cmd_id, timestamp, nonce, bitstring).
+event DroneApproved(drone_id, cmd_id, timestamp, bitstring).
+event PeerVerifiedApproval(drone_id, drone_id, cmd_id, timestamp, bitstring).
+event DroneExecutedEpoch1(drone_id, cmd_id, bitstring).
+event GSRevoked(drone_id, timestamp, nonce, symkey).
+event GSRevokedFor(drone_id, drone_id, timestamp, nonce, symkey).
+event DroneAcceptedRevocation(drone_id, drone_id, timestamp, nonce, symkey).
+event DroneExecutedEpoch2(drone_id, cmd_id, bitstring).
+
+(* ---- Queries ---- *)
+query attacker(K_mission).
+query attacker(mission_payload).
+query attacker(K_prov).
+query attacker(K_mesh_new).
+query attacker(K_mission_post).
+query attacker(post_rev_payload).
+
+query d: drone_id, cid: cmd_id, ts: timestamp, n: nonce, ct: bitstring;
+      event(DroneVerifiedGS(d, cid, ts, n, ct)) ==> event(GSDispatched(cid, ts, n, ct)).
+query d: drone_id, cid: cmd_id, ts: timestamp, n: nonce, ct: bitstring;
+      inj-event(DroneVerifiedGS(d, cid, ts, n, ct)) ==> inj-event(GSDispatchedTo(d, cid, ts, n, ct)).
+
+query v: drone_id, cid: cmd_id, ts: timestamp, dg: bitstring;
+      event(PeerVerifiedApproval(v, d1, cid, ts, dg)) ==> event(DroneApproved(d1, cid, ts, dg)).
+query v: drone_id, cid: cmd_id, ts: timestamp, dg: bitstring;
+      event(PeerVerifiedApproval(v, d2, cid, ts, dg)) ==> event(DroneApproved(d2, cid, ts, dg)).
+
+query d: drone_id, target: drone_id, ts: timestamp, n: nonce, k_new: symkey;
+      event(DroneAcceptedRevocation(d, target, ts, n, k_new)) ==> event(GSRevoked(target, ts, n, k_new)).
+query d: drone_id, target: drone_id, ts: timestamp, n: nonce, k_new: symkey;
+      inj-event(DroneAcceptedRevocation(d, target, ts, n, k_new)) ==> inj-event(GSRevokedFor(d, target, ts, n, k_new)).
+
+(* Reachability sanity checks: FALSE = reachable *)
+query cid: cmd_id, p: bitstring; event(DroneExecutedEpoch1(d1, cid, p)).
+query d: drone_id, target: drone_id, ts: timestamp, n: nonce, k_new: symkey;
+      event(DroneAcceptedRevocation(d, target, ts, n, k_new)).
+query cid: cmd_id, p: bitstring; event(DroneExecutedEpoch2(d1, cid, p)).
+query cid: cmd_id, p: bitstring; event(DroneExecutedEpoch2(d2, cid, p)).
+
+let GroundStation(sk_gs: skey,
+                  s1: share, s2: share, s3: share,
+                  s1_post: share, s2_post: share,
+                  kl1: symkey, kl2: symkey, kl3: symkey) =
+    new n_p1: nonce; new n_p2: nonce; new n_p3: nonce;
+    out(c_reg, (d1, n_p1, aead_enc(tag_prov_pt(d1, x1, s1), kl1, n_p1, tag_prov_aad(e1, d1))));
+    out(c_reg, (d2, n_p2, aead_enc(tag_prov_pt(d2, x2, s2), kl2, n_p2, tag_prov_aad(e1, d2))));
+    out(c_reg, (d3, n_p3, aead_enc(tag_prov_pt(d3, x3, s3), kl3, n_p3, tag_prov_aad(e1, d3))));
+
+    new cid1: cmd_id; new ts1: timestamp; new n_cmd1: nonce;
+    let aad1 = tag_cmd_aad(cid1, ts1) in
+    let ct1 = aead_enc(mission_payload, K_mission, n_cmd1, aad1) in
+    event GSDispatched(cid1, ts1, n_cmd1, ct1);
+    event GSDispatchedTo(d1, cid1, ts1, n_cmd1, ct1);
+    event GSDispatchedTo(d2, cid1, ts1, n_cmd1, ct1);
+    out(c_cmd, (e1, cid1, ts1, n_cmd1, aad1, ct1, sign(tag_cmd(e1, cid1, ts1, n_cmd1, aad1, ct1), sk_gs)));
+
+    new ts_rev: timestamp; new n_rev: nonce;
+    new n_rk1: nonce; new n_rk2: nonce;
+    let rk_aad = tag_rekey_aad(d3, n_rev) in
+    let rk_env1 = aead_enc(tag_rekey_pt(K_mesh_new, d3), kl1, n_rk1, rk_aad) in
+    let rk_env2 = aead_enc(tag_rekey_pt(K_mesh_new, d3), kl2, n_rk2, rk_aad) in
+    let rev_body = tag_rev(d3, ts_rev, n_rev, tag_rekey_envs(rk_env1, rk_env2)) in
+    event GSRevoked(d3, ts_rev, n_rev, K_mesh_new);
+    event GSRevokedFor(d1, d3, ts_rev, n_rev, K_mesh_new);
+    event GSRevokedFor(d2, d3, ts_rev, n_rev, K_mesh_new);
+    out(c_reg, (d3, ts_rev, n_rev, n_rk1, rk_env1, n_rk2, rk_env2, sign(rev_body, sk_gs)));
+
+    new n_ep1: nonce; new n_ep2: nonce;
+    out(c_reg, (d1, n_ep1, aead_enc(tag_prov_pt(d1, x1, s1_post), kl1, n_ep1, tag_prov_aad(e2, d1))));
+    out(c_reg, (d2, n_ep2, aead_enc(tag_prov_pt(d2, x2, s2_post), kl2, n_ep2, tag_prov_aad(e2, d2))));
+
+    new cid2: cmd_id; new ts2: timestamp; new n_cmd2: nonce;
+    let aad2 = tag_cmd_aad(cid2, ts2) in
+    let ct2 = aead_enc(post_rev_payload, K_mission_post, n_cmd2, aad2) in
+    event GSDispatched(cid2, ts2, n_cmd2, ct2);
+    event GSDispatchedTo(d1, cid2, ts2, n_cmd2, ct2);
+    event GSDispatchedTo(d2, cid2, ts2, n_cmd2, ct2);
+    out(c_cmd, (e2, cid2, ts2, n_cmd2, aad2, ct2, sign(tag_cmd(e2, cid2, ts2, n_cmd2, aad2, ct2), sk_gs))).
+
+let DroneEpoch1(me: drone_id, my_idx: share_idx, my_sk: skey, my_link: symkey,
+                peer_id: drone_id, pk_gs: pkey, peer_pk: pkey, peer_c: commit, is_d1: bool) =
+    in(c_reg, (=me, n_p: nonce, env_p: bitstring));
+    let tag_prov_pt(=me, =my_idx, my_share) = aead_dec(env_p, my_link, n_p, tag_prov_aad(e1, me)) in
+
+    in(c_cmd, (=e1, cid: cmd_id, ts: timestamp, n_cmd: nonce, aad: bitstring, ct: bitstring, sig_gs: bitstring));
+    let m_cmd = tag_cmd(e1, cid, ts, n_cmd, aad, ct) in
+    if checksign(sig_gs, m_cmd, pk_gs) = true then
+    event DroneVerifiedGS(me, cid, ts, n_cmd, ct);
+
+    new ts_app: timestamp;
+    let dg = cmd_digest(m_cmd) in
+    event DroneApproved(me, cid, ts_app, dg);
+    out(c_app, (e1, cid, me, ts_app, dg, sign(tag_app(e1, cid, me, ts_app, dg), my_sk)));
+
+    in(c_app, (=e1, =cid, =peer_id, ts_papp: timestamp, =dg, sig_papp: bitstring));
+    if checksign(sig_papp, tag_app(e1, cid, peer_id, ts_papp, dg), peer_pk) = true then
+    event PeerVerifiedApproval(me, peer_id, cid, ts_papp, dg);
+
+    new ts_sh: timestamp; new n_sh: nonce;
+    let s_ct = aead_enc(tag_share_pt(my_idx, my_share), K_mesh, n_sh, tag_share_aad(e1, cid, me, ts_sh)) in
+    out(c_share, (e1, cid, me, ts_sh, n_sh, s_ct, sign(tag_share_enc(e1, cid, me, ts_sh, n_sh, s_ct), my_sk)));
+
+    in(c_share, (=e1, =cid, =peer_id, ts_psh: timestamp, n_psh: nonce, ct_psh: bitstring, sig_psh: bitstring));
+    if checksign(sig_psh, tag_share_enc(e1, cid, peer_id, ts_psh, n_psh, ct_psh), peer_pk) = true then
+    let tag_share_pt(p_idx: share_idx, p_share: share) =
+        aead_dec(ct_psh, K_mesh, n_psh, tag_share_aad(e1, cid, peer_id, ts_psh)) in
+    if hash_commit(peer_id, p_idx, p_share) = peer_c then
+    event DroneExecutedEpoch1(me, cid, aead_dec(ct, reconstruct(my_share, p_share), n_cmd, aad));
+
+    in(c_reg, (=d3, ts_r: timestamp, n_r: nonce,
+               n_rk1: nonce, rk_env1: bitstring,
+               n_rk2: nonce, rk_env2: bitstring, sig_r: bitstring));
+    if checksign(sig_r, tag_rev(d3, ts_r, n_r, tag_rekey_envs(rk_env1, rk_env2)), pk_gs) = true then
+    let my_rk_n = (if is_d1 = true then n_rk1 else n_rk2) in
+    let my_rk_e = (if is_d1 = true then rk_env1 else rk_env2) in
+    let tag_rekey_pt(k_rot: symkey, =d3) = aead_dec(my_rk_e, my_link, my_rk_n, tag_rekey_aad(d3, n_r)) in
+    event DroneAcceptedRevocation(me, d3, ts_r, n_r, k_rot);
+    insert rotated_mesh(me, k_rot).
+
+let DroneEpoch2(me: drone_id, my_idx: share_idx, my_sk: skey, my_link: symkey,
+                peer_id: drone_id, pk_gs: pkey, peer_pk: pkey, peer_c_post: commit) =
+    get rotated_mesh(=me, k_rot: symkey) in
+    in(c_reg, (=me, n_ep: nonce, env_ep: bitstring));
+    let tag_prov_pt(=me, =my_idx, my_share2) = aead_dec(env_ep, my_link, n_ep, tag_prov_aad(e2, me)) in
+
+    in(c_cmd, (=e2, cid2: cmd_id, ts2: timestamp, n_cmd2: nonce, aad2: bitstring, ct2: bitstring, sig_gs2: bitstring));
+    let m_cmd2 = tag_cmd(e2, cid2, ts2, n_cmd2, aad2, ct2) in
+    if checksign(sig_gs2, m_cmd2, pk_gs) = true then
+    event DroneVerifiedGS(me, cid2, ts2, n_cmd2, ct2);
+
+    new ts_app2: timestamp;
+    let dg2 = cmd_digest(m_cmd2) in
+    event DroneApproved(me, cid2, ts_app2, dg2);
+    out(c_app, (e2, cid2, me, ts_app2, dg2, sign(tag_app(e2, cid2, me, ts_app2, dg2), my_sk)));
+
+    in(c_app, (=e2, =cid2, =peer_id, ts_papp2: timestamp, =dg2, sig_papp2: bitstring));
+    if checksign(sig_papp2, tag_app(e2, cid2, peer_id, ts_papp2, dg2), peer_pk) = true then
+    event PeerVerifiedApproval(me, peer_id, cid2, ts_papp2, dg2);
+
+    new ts_sh2: timestamp; new n_sh2: nonce;
+    let s2_ct = aead_enc(tag_share_pt(my_idx, my_share2), k_rot, n_sh2, tag_share_aad(e2, cid2, me, ts_sh2)) in
+    out(c_share, (e2, cid2, me, ts_sh2, n_sh2, s2_ct, sign(tag_share_enc(e2, cid2, me, ts_sh2, n_sh2, s2_ct), my_sk)));
+
+    in(c_share, (=e2, =cid2, =peer_id, ts_psh2: timestamp, n_psh2: nonce, ct_psh2: bitstring, sig_psh2: bitstring));
+    if checksign(sig_psh2, tag_share_enc(e2, cid2, peer_id, ts_psh2, n_psh2, ct_psh2), peer_pk) = true then
+    let tag_share_pt(p_idx2: share_idx, p_share2: share) =
+        aead_dec(ct_psh2, k_rot, n_psh2, tag_share_aad(e2, cid2, peer_id, ts_psh2)) in
+    if hash_commit(peer_id, p_idx2, p_share2) = peer_c_post then
+    event DroneExecutedEpoch2(me, cid2, aead_dec(ct2, reconstruct(my_share2, p_share2), n_cmd2, aad2)).
+
+process
+    new sk_gs: skey; let pk_gs = pk(sk_gs) in
+    new sk1: skey; let pk1 = pk(sk1) in
+    new sk2: skey; let pk2 = pk(sk2) in
+    new sk3: skey; let pk3 = pk(sk3) in
+    let kl1 = kdf_link(K_prov, d1) in
+    let kl2 = kdf_link(K_prov, d2) in
+    let kl3 = kdf_link(K_prov, d3) in
+    let s1 = make_share(K_mission, poly_r, x1) in
+    let s2 = make_share(K_mission, poly_r, x2) in
+    let s3 = make_share(K_mission, poly_r, x3) in
+    let s1_post = make_share(K_mission_post, poly_r_post, x1) in
+    let s2_post = make_share(K_mission_post, poly_r_post, x2) in
+    let c1 = hash_commit(d1, x1, s1) in
+    let c2 = hash_commit(d2, x2, s2) in
+    let c1_post = hash_commit(d1, x1, s1_post) in
+    let c2_post = hash_commit(d2, x2, s2_post) in
+
+    out(c_reg, (pk_gs, pk1, pk2, pk3, c1, c2, c1_post, c2_post));
+    (* Offline node capture (c=1<ks) + revoked link key *)
+    out(c_reg, (sk3, kl3, s3));
+    (* Active insider caveat test: uncomment to see Q1->FALSE, Q2-Q5->TRUE:
+     *   out(c_reg, K_mesh);
+     *)
+
+    (
+        !GroundStation(sk_gs, s1, s2, s3, s1_post, s2_post, kl1, kl2, kl3)
+      | DroneEpoch1(d1, x1, sk1, kl1, d2, pk_gs, pk2, c2, true)
+      | DroneEpoch1(d2, x2, sk2, kl2, d1, pk_gs, pk1, c1, false)
+      | DroneEpoch2(d1, x1, sk1, kl1, d2, pk_gs, pk2, c2_post)
+      | DroneEpoch2(d2, x2, sk2, kl2, d1, pk_gs, pk1, c1_post)
+    )

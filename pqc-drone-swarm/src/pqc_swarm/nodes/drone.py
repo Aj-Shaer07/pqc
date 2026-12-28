@@ -1,5 +1,6 @@
 """Autonomous Drone Node with decentralized threshold verification, anti-replay, and execution."""
 
+import hmac
 import itertools
 import json
 import math
@@ -283,11 +284,15 @@ class DroneNode:
         if self.rtl_triggered:
             raise RuntimeError(f"Cannot approve command {command_id}: node in FAILSAFE_RTL ({self.failsafe_reason})")
 
+        known_cmd = self.known_commands.get(command_id)
+        cmd_digest_hex = known_cmd.digest().hex() if known_cmd is not None else ""
+
         unsigned_app = ApprovalMessage(
             command_id=command_id,
             drone_id=self.drone_id,
             timestamp=time.time(),
             signature_hex="",
+            command_digest_hex=cmd_digest_hex,
         )
 
         start = time.perf_counter()
@@ -299,6 +304,7 @@ class DroneNode:
             drone_id=self.drone_id,
             timestamp=unsigned_app.timestamp,
             signature_hex=sig.hex(),
+            command_digest_hex=cmd_digest_hex,
         )
 
         # Self-approval recorded locally
@@ -358,6 +364,17 @@ class DroneNode:
         elapsed = time.perf_counter() - start
 
         if is_valid:
+            known_cmd = self.known_commands.get(approval.command_id)
+            if known_cmd is not None:
+                expected_digest = known_cmd.digest().hex()
+                if not approval.command_digest_hex or not hmac.compare_digest(
+                    approval.command_digest_hex, expected_digest
+                ):
+                    self.last_rejection_reason = (
+                        f"Approval command_digest mismatch from peer {approval.drone_id}"
+                    )
+                    return False, elapsed
+
             self.anti_replay.record_seen(app_identifier, approval.timestamp, current_time=current_time)
             with self._state_lock:
                 self.last_rejection_reason = None

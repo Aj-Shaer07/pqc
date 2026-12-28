@@ -1103,6 +1103,31 @@ class TestPQCDroneSwarm(unittest.TestCase):
         self.assertFalse(ok_rogue)
         self.assertIn("Invalid Ground Station signature", reason_rogue)
 
+    def test_approval_command_digest_binding_prevents_equivocation(self):
+        """Approvals must bind command.digest() so cross-payload command_id reuse is rejected."""
+        gs = GroundStationNode()
+        registry = TrustRegistry()
+        registry.set_gs_public_key(gs.public_key)
+        key = generate_mission_key()
+        shares = generate_shares(int.from_bytes(key, "big"), threshold=2, num_shares=2)
+
+        d1 = DroneNode("DRONE_1", shares[0], threshold=2, trust_registry=registry)
+        d2 = DroneNode("DRONE_2", shares[1], threshold=2, trust_registry=registry)
+
+        cmd_safe, _ = gs.create_command({"action": "HOVER"}, key, command_id="CMD_DUP")
+        cmd_evil, _ = gs.create_command({"action": "DIVE"}, key, command_id="CMD_DUP")
+
+        self.assertTrue(d1.verify_gs_command(cmd_safe)[0])
+        self.assertTrue(d2.verify_gs_command(cmd_evil)[0])
+
+        app_safe, _ = d1.create_approval("CMD_DUP")
+        self.assertEqual(app_safe.command_digest_hex, cmd_safe.digest().hex())
+
+        # DRONE_2 holds cmd_evil with the same command_id -> must reject approval bound to cmd_safe
+        ok_equiv, _ = d2.process_peer_approval(app_safe)
+        self.assertFalse(ok_equiv)
+        self.assertIn("command_digest mismatch", d2.last_rejection_reason)
+
 
 if __name__ == "__main__":
     unittest.main()
