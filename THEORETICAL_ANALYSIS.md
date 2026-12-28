@@ -13,8 +13,8 @@ Notation matches [`PROJECT_STATE.md`](file:///home/aj-shaer/Desktop/pqc/PROJECT_
 ## 1. System Model & Threat Models
 
 ### 1.1 Who Holds What Keys
-- **Ground Station ($\text{GS}$):** Holds its Falcon-512 signing key $sk_{\text{GS}}$ (or a set of operator keys $\{(id_j, sk_j)\}_{j=1}^{n_{\text{gs}}}$), the current mission key $K_{\text{mission}} \in \{0,1\}^{256}$, the active mesh key $K_{\text{mesh}} \in \{0,1\}^{256}$, and a separate link key $K_{\text{link},i}$ for each drone.
-- **Each Drone ($D_i$, $i \in \{1,\dots,n\}$):** Holds its own Falcon-512 keypair $(sk_i, pk_i)$, its Shamir share $(x_i, y_i) = (x_i, f(x_i))$ with $1 \le x_i < p$, the pinned Ground Station key $pk_{\text{GS}}$ (and operator keys $\{pk_j\}$), the trusted peer list $\mathcal{R}$, expected share hashes $\{H_j\}$, its pairwise link key $K_{\text{link},i}$, the shared mesh key $K_{\text{mesh}}$, its geofence rules $\mathcal{G}_i$, and a bounded replay cache $\mathcal{C}_i$ ($M_{\max} = 4096$).
+- **Ground Station ($\text{GS}$):** Holds its Falcon-512 signing key $sk_{\text{GS}}$ (or a set of operator keys $\lbrace(id_j, sk_j)\rbrace_{j=1}^{n_{\text{gs}}}$), the current mission key $K_{\text{mission}} \in \lbrace 0,1\rbrace^{256}$, the active mesh key $K_{\text{mesh}} \in \lbrace 0,1\rbrace^{256}$, and a separate link key $K_{\text{link},i}$ for each drone.
+- **Each Drone ($D_i$, $i \in \lbrace 1,\dots,n\rbrace$):** Holds its own Falcon-512 keypair $(sk_i, pk_i)$, its Shamir share $(x_i, y_i) = (x_i, f(x_i))$ with $1 \le x_i < p$, the pinned Ground Station key $pk_{\text{GS}}$ (and operator keys $\lbrace pk_j\rbrace$), the trusted peer list $\mathcal{R}$, expected share hashes $\lbrace H_j\rbrace$, its pairwise link key $K_{\text{link},i}$, the shared mesh key $K_{\text{mesh}}$, its geofence rules $\mathcal{G}_i$, and a bounded replay cache $\mathcal{C}_i$ ($M_{\max} = 4096$).
 
 ### 1.2 Attackers We Analyze
 1. **Network Attacker — Dolev-Yao ($\mathcal{A}_{\text{DY}}$):** Controls all MQTT topics (`swarm/commands`, `swarm/approvals`, `swarm/shares`, `swarm/registry`). It can read, drop, delay, replay, alter, and inject any message, but cannot break strong cryptography without the right key.
@@ -94,7 +94,7 @@ $$P_{\text{round}}(n, k_a, k_s, p_{\text{loss}}) \approx \sum_{r=k_a}^{n} \binom
 
 ### Comparison Against 100 Benchmark Configs (10,000 Xeon Rounds)
 
-| Profile ($k_a/n,\; k_s/n$) | 0% Loss (Emp / Ana) | 5% Loss | 10% Loss | 15% Loss | 20% Loss |
+| Profile ($k_a/n$, $k_s/n$) | 0% Loss (Emp / Ana) | 5% Loss | 10% Loss | 15% Loss | 20% Loss |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **High-Availability (`0.60, 0.30`)** | `100.0% / 100.0%` | `100.0% / 100.0%` | `100.0% / 99.9%` | `99.0% / 98.4%` | `87.2% / 85.7%` |
 | **Balanced (`0.70, 0.40`)** | `100.0% / 100.0%` | `100.0% / 99.9%` | `98.2% / 97.8%` | `78.6% / 74.6%` | `34.6% / 26.3%` |
@@ -116,23 +116,39 @@ BAN logic is a classic step-by-step logic used to check whether a receiver can p
 - $P \triangleleft X$: $P$ received $X$.
 - $P \mid\sim X$: $P$ once sent $X$.
 - $P \mid\Rightarrow X$: $P$ has authority over $X$.
-- $\#(X)$: $X$ is fresh (not a replay).
-- $\xrightarrow{K} P$: $K$ is $P$'s public key; $P \stackrel{K}{\longleftrightarrow} Q$: $K$ is a secret key shared by $P$ and $Q$.
-- $\{X\}_{K^{-1}}$: signed with $K^{-1}$; $\{X\}_K$: encrypted and authenticated with $K$.
+- $\operatorname{fresh}(X)$: $X$ is fresh (not a replay).
+- $\stackrel{K}{\longrightarrow} P$: $K$ is $P$'s public key; $P \stackrel{K}{\longleftrightarrow} Q$: $K$ is a secret key shared by $P$ and $Q$.
+- $\lbrace X \rbrace_{K^{-1}}$: signed with $K^{-1}$; $\lbrace X \rbrace_K$: encrypted and authenticated with $K$.
 
 Standard rules:
-- **R1 (Signature Meaning):** $\dfrac{P \models \xrightarrow{K} Q,\; P \triangleleft \{X\}_{K^{-1}}}{P \models Q \mid\sim X}$
-- **R2 (Shared-Key Meaning):** $\dfrac{P \models P \stackrel{K}{\longleftrightarrow} Q,\; P \triangleleft \{X\}_K}{P \models Q \mid\sim X}$
-- **R3 (Freshness Check):** $\dfrac{P \models \#(X),\; P \models Q \mid\sim X}{P \models Q \models X}$
-- **R4 (Authority):** $\dfrac{P \models Q \mid\Rightarrow X,\; P \models Q \models X}{P \models X}$
-- **R5 (Freshness Spreads to Whole Message):** $\dfrac{P \models \#(X)}{P \models \#(X, Y)}$
+- **R1 (Signature Meaning):** $\dfrac{P \models \stackrel{K}{\longrightarrow} Q, \quad P \triangleleft \lbrace X \rbrace_{K^{-1}}}{P \models Q \mid\sim X}$
+- **R2 (Shared-Key Meaning):** $\dfrac{P \models P \stackrel{K}{\longleftrightarrow} Q, \quad P \triangleleft \lbrace X \rbrace_K}{P \models Q \mid\sim X}$
+- **R3 (Freshness Check):** $\dfrac{P \models \operatorname{fresh}(X), \quad P \models Q \mid\sim X}{P \models Q \models X}$
+- **R4 (Authority):** $\dfrac{P \models Q \mid\Rightarrow X, \quad P \models Q \models X}{P \models X}$
+- **R5 (Freshness Spreads to Whole Message):** $\dfrac{P \models \operatorname{fresh}(X)}{P \models \operatorname{fresh}(X, Y)}$
 - **R6 (Splitting a Belief):** $\dfrac{P \models Q \models (X, Y)}{P \models Q \models X}$
 
 ### 4.2 Simplified Protocol Messages
-- **M1 (`swarm/commands`):** $\text{GS} \to D_i: \; \{\text{cid}, t_c, n_c, \text{aad}, \{\text{cmd}\}_{K_{\text{mission}}}\}_{sk_{\text{GS}}}$ (or signed by $m$ distinct operators $\{sk_{o_j}\}_{j=1}^{m}$).
-- **M2 (`swarm/approvals`):** $D_j \to D_i: \; \{\text{cid}, D_j, t_a, H(\text{cmd})\}_{sk_j}$ (includes `command_digest_hex`).
-- **M3 (`swarm/shares`):** $D_j \to D_i: \; \{\text{cid}, D_j, t_s, n_s, \{x_j, y_j\}_{K_{\text{mesh}}}\}_{sk_j}$.
-- **M4 (`swarm/registry` — Revoke & Rekey):** $\text{GS} \to D_i: \; \{D_{\text{rev}}, \text{reason}, t_r, n_r, \{K'_{\text{mesh}}, D_{\text{rev}}\}_{K_{\text{link},i}}\}_{sk_{\text{GS}}}$.
+
+- **M1 (`swarm/commands`):**
+
+$$\text{GS} \to D_i: \quad \lbrace \text{cid}, t_c, n_c, \text{aad}, \lbrace \text{cmd} \rbrace_{K_{\text{mission}}} \rbrace_{sk_{\text{GS}}}$$
+
+  (or signed by $m$ distinct operator keys $\lbrace sk_{o_j} \rbrace_{j=1}^{m}$).
+
+- **M2 (`swarm/approvals`):**
+
+$$D_j \to D_i: \quad \lbrace \text{cid}, D_j, t_a, H(\text{cmd}) \rbrace_{sk_j}$$
+
+  (includes `command_digest_hex`).
+
+- **M3 (`swarm/shares`):**
+
+$$D_j \to D_i: \quad \lbrace \text{cid}, D_j, t_s, n_s, \lbrace x_j, y_j \rbrace_{K_{\text{mesh}}} \rbrace_{sk_j}$$
+
+- **M4 (`swarm/registry` — Revoke & Rekey):**
+
+$$\text{GS} \to D_i: \quad \lbrace D_{\text{rev}}, \text{reason}, t_r, n_r, \lbrace K'_{\text{mesh}}, D_{\text{rev}} \rbrace_{K_{\text{link},i}} \rbrace_{sk_{\text{GS}}}$$
 
 ### 4.3 Starting Assumptions
 - **A1:** Every drone holds the real, pinned GS public key (checked via `gs_key_proof`).
@@ -229,7 +245,7 @@ Computed with [`falcon_py/scripts/parameters.py`](file:///home/aj-shaer/Desktop/
 
 | Metric | Falcon-512 (Used) | Falcon-1024 (Upgrade Option) |
 | :--- | :---: | :---: |
-| Ring & Modulus | $\mathbb{Z}[x]/(x^{512}+1),\; q=12289$ | $\mathbb{Z}[x]/(x^{1024}+1),\; q=12289$ |
+| Ring & Modulus | $\mathbb{Z}[x]/(x^{512}+1)$, $q=12289$ | $\mathbb{Z}[x]/(x^{1024}+1)$, $q=12289$ |
 | Gram-Schmidt Norm `gs_norm` | 129.70 | 129.70 |
 | Gaussian Std Dev $\sigma$ | 165.74 | 168.39 |
 | Max Norm Bound $\lfloor\beta\rfloor$ | 5,833 | 8,382 |
@@ -250,7 +266,7 @@ Falcon-512 meets **NIST Category 1** (roughly comparable to AES-128). By contras
 | :--- | :--- | :---: | :---: | :--- |
 | **Falcon-512** | $d=512, q=12289$ | 120–133 Core-SVP (NIST L1) | 99–121 Core-SVP (NIST L1) | All signatures |
 | **ChaCha20-Poly1305** | 256-bit key, 96-bit nonce | 256-bit enc; 128-bit MAC | **128-bit** (Grover $2^{256/2}$) | Command, share & rekey encryption |
-| **Shamir SSS** | $\mathbb{F}_p,\; p=2^{521}-1$, $256$-bit $S$ | Unconditional | Unconditional | Secret sharing ($c < k_s$ offline shares) |
+| **Shamir SSS** | $\mathbb{F}_p$, $p=2^{521}-1$, 256-bit $S$ | Unconditional | Unconditional | Secret sharing ($c < k_s$ offline shares) |
 | **SHA-256** | 256-bit hash | 128-bit collision / 256-bit preimage | ~85–128-bit collision / 128-bit preimage | Digests & share commitments |
 | **HMAC-SHA256** | 256-bit `provision_secret` | 256-bit | **128-bit** (Grover) | Link keys & bootstrap proofs |
 
