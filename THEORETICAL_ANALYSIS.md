@@ -13,8 +13,8 @@ Notation matches [`PROJECT_STATE.md`](file:///home/aj-shaer/Desktop/pqc/PROJECT_
 ## 1. System Model & Threat Models
 
 ### 1.1 Who Holds What Keys
-- **Ground Station ($\text{GS}$):** Holds its Falcon-512 signing key $sk_{\text{GS}}$ (or a set of operator keys $\lbrace(id_j, sk_j)\rbrace_{j=1}^{n_{\text{gs}}}$), the current mission key $K_{\text{mission}} \in \lbrace 0,1\rbrace^{256}$, the active mesh key $K_{\text{mesh}} \in \lbrace 0,1\rbrace^{256}$, and a separate link key $K_{\text{link},i}$ for each drone.
-- **Each Drone ($D_i$, $i \in \lbrace 1,\dots,n\rbrace$):** Holds its own Falcon-512 keypair $(sk_i, pk_i)$, its Shamir share $(x_i, y_i) = (x_i, f(x_i))$ with $1 \le x_i < p$, the pinned Ground Station key $pk_{\text{GS}}$ (and operator keys $\lbrace pk_j\rbrace$), the trusted peer list $\mathcal{R}$, expected share hashes $\lbrace H_j\rbrace$, its pairwise link key $K_{\text{link},i}$, the shared mesh key $K_{\text{mesh}}$, its geofence rules $\mathcal{G}_i$, and a bounded replay cache $\mathcal{C}_i$ ($M_{\max} = 4096$).
+- **Ground Station (`GS`):** Holds its Falcon-512 signing key `sk_GS` (or a set of operator keys `(id_j, sk_j)` for `j = 1..n_gs`), the 256-bit mission key `K_mission`, the 256-bit active mesh key `K_mesh`, and a separate 256-bit link key `K_link,i` for each drone.
+- **Each Drone (`D_i`, for `i = 1..n`):** Holds its own Falcon-512 keypair `(sk_i, pk_i)`, its Shamir share `(x_i, y_i) = (x_i, f(x_i))` with `1 ≤ x_i < p`, the pinned Ground Station key `pk_GS` (and operator keys `pk_j`), the trusted peer list `R`, expected share hashes `H_j`, its pairwise link key `K_link,i`, the shared mesh key `K_mesh`, its geofence rules `G_i`, and a bounded replay cache `C_i` (`M_max = 4096`).
 
 ### 1.2 Attackers We Analyze
 1. **Network Attacker — Dolev-Yao ($\mathcal{A}_{\text{DY}}$):** Controls all MQTT topics (`swarm/commands`, `swarm/approvals`, `swarm/shares`, `swarm/registry`). It can read, drop, delay, replay, alter, and inject any message, but cannot break strong cryptography without the right key.
@@ -111,57 +111,61 @@ $$P_{\text{round}}(n, k_a, k_s, p_{\text{loss}}) \approx \sum_{r=k_a}^{n} \binom
 
 BAN logic is a classic step-by-step logic used to check whether a receiver can prove a message is **genuine**, **fresh**, and **authorized**.
 
-### 4.1 Symbols & Rules Used
-- $P \models X$: $P$ believes $X$.
-- $P \triangleleft X$: $P$ received $X$.
-- $P \mid\sim X$: $P$ once sent $X$.
-- $P \mid\Rightarrow X$: $P$ has authority over $X$.
-- $\operatorname{fresh}(X)$: $X$ is fresh (not a replay).
-- $\stackrel{K}{\longrightarrow} P$: $K$ is $P$'s public key; $P \stackrel{K}{\longleftrightarrow} Q$: $K$ is a secret key shared by $P$ and $Q$.
-- $\lbrace X \rbrace_{K^{-1}}$: signed with $K^{-1}$; $\lbrace X \rbrace_K$: encrypted and authenticated with $K$.
+### 4.1 Symbols Used
 
-Standard rules:
-- **R1 (Signature Meaning):** $\dfrac{P \models \stackrel{K}{\longrightarrow} Q, \quad P \triangleleft \lbrace X \rbrace_{K^{-1}}}{P \models Q \mid\sim X}$
-- **R2 (Shared-Key Meaning):** $\dfrac{P \models P \stackrel{K}{\longleftrightarrow} Q, \quad P \triangleleft \lbrace X \rbrace_K}{P \models Q \mid\sim X}$
-- **R3 (Freshness Check):** $\dfrac{P \models \operatorname{fresh}(X), \quad P \models Q \mid\sim X}{P \models Q \models X}$
-- **R4 (Authority):** $\dfrac{P \models Q \mid\Rightarrow X, \quad P \models Q \models X}{P \models X}$
-- **R5 (Freshness Spreads to Whole Message):** $\dfrac{P \models \operatorname{fresh}(X)}{P \models \operatorname{fresh}(X, Y)}$
-- **R6 (Splitting a Belief):** $\dfrac{P \models Q \models (X, Y)}{P \models Q \models X}$
+| Symbol | Meaning |
+| :--- | :--- |
+| `P ⊨ X` | `P` believes `X` |
+| `P ◁ X` | `P` received `X` |
+| `P \|~ X` | `P` once sent `X` |
+| `P \|⇒ X` | `P` has authority over `X` |
+| `fresh(X)` | `X` is fresh (not a replay) |
+| `K → P` | `K` is `P`'s public key |
+| `P ↔[K] Q` | `K` is a secret key shared by `P` and `Q` |
+| `{X}_inv(K)` | `X` signed with private key `K⁻¹` |
+| `{X}_K` | `X` encrypted and authenticated with symmetric key `K` |
 
-### 4.2 Simplified Protocol Messages
+### 4.2 Inference Rules
 
-- **M1 (`swarm/commands`):**
+- **R1 (Signature Meaning):** If `P ⊨ (K → Q)` and `P ◁ {X}_inv(K)`, then `P ⊨ (Q |~ X)`.
+- **R2 (Shared-Key Meaning):** If `P ⊨ (P ↔[K] Q)` and `P ◁ {X}_K`, then `P ⊨ (Q |~ X)`.
+- **R3 (Freshness Check):** If `P ⊨ fresh(X)` and `P ⊨ (Q |~ X)`, then `P ⊨ (Q ⊨ X)`.
+- **R4 (Authority):** If `P ⊨ (Q |⇒ X)` and `P ⊨ (Q ⊨ X)`, then `P ⊨ X`.
+- **R5 (Freshness Spreads):** If `P ⊨ fresh(X)`, then `P ⊨ fresh(X, Y)`.
+- **R6 (Splitting a Belief):** If `P ⊨ (Q ⊨ (X, Y))`, then `P ⊨ (Q ⊨ X)`.
 
-$$\text{GS} \to D_i: \quad \lbrace \text{cid}, t_c, n_c, \text{aad}, \lbrace \text{cmd} \rbrace_{K_{\text{mission}}} \rbrace_{sk_{\text{GS}}}$$
+### 4.3 Simplified Protocol Messages
 
-  (or signed by $m$ distinct operator keys $\lbrace sk_{o_j} \rbrace_{j=1}^{m}$).
+```text
+M1 (swarm/commands):
+    GS → D_i : { cid, t_c, n_c, aad, {cmd}_K_mission }_inv(sk_GS)
+    (or signed by m distinct operator keys: sk_o1, ..., sk_om)
 
-- **M2 (`swarm/approvals`):**
+M2 (swarm/approvals):
+    D_j → D_i : { cid, D_j, t_a, H(cmd) }_inv(sk_j)
+    (binds command_digest_hex = H(cmd))
 
-$$D_j \to D_i: \quad \lbrace \text{cid}, D_j, t_a, H(\text{cmd}) \rbrace_{sk_j}$$
+M3 (swarm/shares):
+    D_j → D_i : { cid, D_j, t_s, n_s, {x_j, y_j}_K_mesh }_inv(sk_j)
 
-  (includes `command_digest_hex`).
+M4 (swarm/registry — Revoke & Rekey):
+    GS → D_i : { D_rev, reason, t_r, n_r, {K'_mesh, D_rev}_K_link,i }_inv(sk_GS)
+```
 
-- **M3 (`swarm/shares`):**
+### 4.4 Starting Assumptions
 
-$$D_j \to D_i: \quad \lbrace \text{cid}, D_j, t_s, n_s, \lbrace x_j, y_j \rbrace_{K_{\text{mesh}}} \rbrace_{sk_j}$$
-
-- **M4 (`swarm/registry` — Revoke & Rekey):**
-
-$$\text{GS} \to D_i: \quad \lbrace D_{\text{rev}}, \text{reason}, t_r, n_r, \lbrace K'_{\text{mesh}}, D_{\text{rev}} \rbrace_{K_{\text{link},i}} \rbrace_{sk_{\text{GS}}}$$
-
-### 4.3 Starting Assumptions
 - **A1:** Every drone holds the real, pinned GS public key (checked via `gs_key_proof`).
 - **A2:** Every drone holds valid, unrevoked peer public keys (from the signed `peer_registry`).
-- **A3:** Each drone shares its own secret link key $K_{\text{link},i}$ with the GS.
-- **A4:** Each drone trusts its clock (within window $W$) and `AntiReplayFilter` so timestamps and nonces are fresh.
-- **A5:** Each drone accepts GS authority over commands (within geofence $\mathcal{G}_i$ and $m$-of-$n_{\text{gs}}$) and revocations/rekeys, and accepts peer authority over their own approvals and committed shares.
+- **A3:** Each drone shares its own secret link key `K_link,i` with the GS.
+- **A4:** Each drone trusts its clock (within window `W`) and `AntiReplayFilter` so timestamps and nonces are fresh.
+- **A5:** Each drone accepts GS authority over commands (within geofence `G_i` and `m`-of-`n_gs`) and revocations/rekeys, and accepts peer authority over their own approvals and committed shares.
 
-### 4.4 What the Proof Derives
-- **G1 — Authentic, fresh commands:** From **M1**, **A1**, **R1**, **A4**, **R5**, **R3**, **R6**, **A5**, and **R4** (plus the local geofence check), Drone $D_i$ believes the command genuinely came from the GS (or $m$ distinct operators) and is fresh. $\square$
-- **G2 — Authentic peer approvals tied to the exact command:** For each unrevoked peer $D_j \in Q_a$ ($\lvert Q_a \rvert \ge k_a$), from **M2**, **A2**, **R1**, **A4**, **R5**, **R3**, **A5**, and **R4**, plus checking $H(\text{cmd})$ against `known_commands[cid].digest()`, Drone $D_i$ believes $D_j$ approved that exact command. $\square$
-- **G3 — Authentic, uncorrupted shares:** From **M3**, **A2**, **R1**, **A4**, **R5**, and **R3**, Drone $D_i$ believes $D_j$ sent the encrypted share freshly. Decrypting with `K_mesh` (AAD-checked) and matching `hash_commit(Dj, xj, yj) == Hj` confirms it is the exact share issued by the GS. $\square$
-- **G4 — Authentic revocation and new mesh key:** From **M4**, **A1**, **R1**, **A4**, **R5**, and **R3**, Drone $D_i$ believes the GS issued the revocation freshly. Decrypting the inner envelope with $K_{\text{link},i}$ (**A3**, **R2**, **R5**, **R3**) and applying **A5**, **R4** proves the new key $K'_{\text{mesh}}$ is genuine. $\square$
+### 4.5 What the Proof Derives
+
+- **G1 — Authentic, fresh commands:** From **M1**, **A1**, **R1**, **A4**, **R5**, **R3**, **R6**, **A5**, and **R4** (plus the local geofence check), Drone `D_i` believes the command genuinely came from the GS (or `m` distinct operators) and is fresh.
+- **G2 — Authentic peer approvals tied to the exact command:** For each unrevoked peer `D_j` in quorum `Q_a` (`|Q_a| ≥ k_a`), from **M2**, **A2**, **R1**, **A4**, **R5**, **R3**, **A5**, and **R4**, plus matching `H(cmd)` against `known_commands[cid].digest()`, Drone `D_i` believes `D_j` approved that exact command.
+- **G3 — Authentic, uncorrupted shares:** From **M3**, **A2**, **R1**, **A4**, **R5**, and **R3**, Drone `D_i` believes `D_j` sent the encrypted share freshly. Decrypting with `K_mesh` (AAD-checked) and matching `hash_commit(D_j, x_j, y_j) == H_j` confirms it is the exact share issued by the GS.
+- **G4 — Authentic revocation and new mesh key:** From **M4**, **A1**, **R1**, **A4**, **R5**, and **R3**, Drone `D_i` believes the GS issued the revocation freshly. Decrypting the inner envelope with `K_link,i` (**A3**, **R2**, **R5**, **R3**) and applying **A5**, **R4** proves the new key `K'_mesh` is genuine.
 
 > **What BAN logic cannot check:** BAN logic does *not* prove secrecy or catch stolen group keys. Those are proved automatically with **ProVerif 2.05** (§5) and the cryptographic/threshold analysis (§6–§7).
 
