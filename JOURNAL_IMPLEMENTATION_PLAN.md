@@ -204,11 +204,11 @@ Implemented across the core package and container daemons:
 
 #### Live 5-Container Docker Verification (`pqc-drone-1..5`, `ka = 3, ks = 3`) & Unit Suite (`34/34` Passed)
 
-| Live Command | Onboarding & Crypto Setup | Revocation (`NODE_REVOKED`) | Ingress Drops (`REVOKED_PEER` / `BYZANTINE_SHARE`) | RTL (`QUORUM_COLLAPSE`) |
+| Live Command | Onboarding & Crypto Setup | Revocation / Rekey (`NODE_REVOKED` / `MESH_KEY_ROTATED`) | Ingress Drops (`REVOKED_PEER` / `BYZANTINE_SHARE`) | RTL (`QUORUM_COLLAPSE`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **`attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_5b90`, `x=4`, zero reset) | **5 / 5** | **4 / 4 peers** (`REVOKED_PEER`) | **1** (`SELF_REVOKED`) |
-| **`attack churn 15`** | **YES** (`DRONE_REP_e034`, `x=7`, zero reset) | **20** (`5 + 3x5`) | **4 / 4 peers** (`REVOKED_PEER`) | **13** (`active=2 < 3` on `db92146c`, `c4879793`) |
-| **`attack byzantine-share 15`** | **YES** (`DRONE_INSIDER_32cc`, `x=1` + `SHA-256` `fbf1413c...`) | — | **5 / 5** (`BYZANTINE_SHARE_REJECTED`) | — |
+| **`attack byzantine-share 15`** | **YES** (`DRONE_INSIDER_46ad`, `x=6` + `SHA-256` `53916a68...`) | — | **5 / 5** (`BYZANTINE_SHARE_REJECTED`) | — |
+| **`attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_b502`, AEAD share, zero reset) | **5 / 5** revoked \| **4 / 4** rotated | **4 / 4 peers** (`REVOKED_PEER`) | **1** (`SELF_REVOKED`) |
+| **`attack churn 15`** | **YES** (`DRONE_REP_7c6e`, AEAD share, zero reset) | **30** revoked \| **3** rotated | **4 / 4 peers** (`REVOKED_PEER`) | **21** (`active=2 < 3` on `cd6213cf`, `f14bd9b6`) |
 
 ### 7.7 Classical & Alternative PQC Baseline Comparison (Laptop vs. Xeon)
 *(Sources: `baseline_comparison.{json,csv}` & `workstation_test/baseline_comparison_xeon.{json,csv}` via `benchmark_baselines.py`)*

@@ -16,7 +16,7 @@
 
 - **In-Memory Simulation:** Moving from Laptop to Xeon cut non-zero mean consensus latency by **30.9%–31.2%** (`384.72 ms` -> `264.76 ms` on Xeon 10 / `265.69 ms` on Xeon 100), Falcon-512 verify by **37.3%** (`8.917 -> 5.592 ms`), and Shamir reconstruction by **28.6%** (`0.528 -> 0.377 ms`). Scaling to `100` runs narrowed the average `95% CI` half-width **~4.0x** (`±15.49 -> ±3.92 ms`).
 - **Live Docker Cluster:** Xeon cut mean consensus latency by **56.0%–58.5%** (`1,990.25 ms` -> `826.05 ms` / `876.65 ms`), cut jitter (`std`) by **83.4%–84.3%** (`480.05 -> 75.45 / 79.55 ms`), and sped up `n = 50` by **~3.0x**. Across `98/100` accepted configs at `100` rounds, latency stayed tighter (`±2.49–4.26 ms` CIs in baselines) while surviving `128 MB / 0.25 CPU` cgroups at `n = 50` with `100%` success.
-- **Security & Churn Defense:** Achieved **100.0% containment** across all `7` Table-3 vectors, all `8/8` standalone Red-Team & Churn batteries (`test_swarm.py` `33/33` unit tests), and live 5-drone Docker `revoke`, `churn`, and `byzantine-share` evaluations.
+- **Security & Churn Defense:** Achieved **100.0% containment** across all `7` Table-3 vectors, all `8/8` standalone Red-Team & Churn batteries (`test_swarm.py` `34/34` unit tests), and live 5-drone Docker `byzantine-share`, `revoke`, and `churn` evaluations.
 - **Classical & Native-C Baselines:** `Falcon-512 (Native C)` verified in **`0.038 ms`** (Laptop) / **`0.050 ms`** (Xeon) — faster than `ECDSA-P256` (`0.071 ms`) and `Ed25519` (`0.090–0.097 ms`), cutting `n = 50` per-round crypto compute below all classical C schemes (`3.79 / 4.62 ms`) and saving **`68.1%–68.2%` wire traffic** vs `ML-DSA-44`.
 
 ---
@@ -166,11 +166,11 @@
 
 ### 5.2 Live 5-Container Docker Churn, Revocation & Byzantine Share Tests (`ka = 3, ks = 3`)
 
-| Live Docker Command | Onboarding & Crypto Setup | Revocation Alerts (`NODE_REVOKED`) | Ingress Drops (`REVOKED_PEER` / `BYZANTINE_SHARE`) | RTL Alerts (`QUORUM_COLLAPSE`) |
+| Live Docker Command | Onboarding & Crypto Setup | Revocation / Rekey (`NODE_REVOKED` / `MESH_KEY_ROTATED`) | Ingress Drops (`REVOKED_PEER` / `BYZANTINE_SHARE`) | RTL Alerts (`QUORUM_COLLAPSE`) |
 |---|---|---:|---:|---:|
-| **`./docker_commands.sh attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_5b90`, `x=4`, zero key-reset) | **5 / 5 containers** | **4 / 4 peers** (`REVOKED_PEER`) | **1** (`SELF_REVOKED`) |
-| **`./docker_commands.sh attack churn 15`** | **YES** (`DRONE_REP_e034`, `x=7`, zero key-reset) | **20** (`5` + `3x5` attrition) | **4 / 4 peers** (`REVOKED_PEER`) | **13** (`active=2 < ka/ks=3` on `DRONE_db92146c`, `DRONE_c4879793`) |
-| **`./docker_commands.sh attack byzantine-share 15`** | **YES** (`DRONE_INSIDER_32cc`, `x=1` + `SHA-256` `fbf1413c...`) | — | **5 / 5 containers** (`BYZANTINE_SHARE_REJECTED`) | — |
+| **`./docker_commands.sh attack byzantine-share 15`** | **YES** (`DRONE_INSIDER_46ad`, `x=6` + `SHA-256` `53916a68...`) | — | **5 / 5 containers** (`BYZANTINE_SHARE_REJECTED`) | — |
+| **`./docker_commands.sh attack revoke 15 DRONE_2`** | **YES** (`DRONE_REP_b502`, AEAD share, zero key-reset) | **5 / 5** revoked \| **4 / 4** rotated | **4 / 4 peers** (`REVOKED_PEER`) | **1** (`SELF_REVOKED`) |
+| **`./docker_commands.sh attack churn 15`** | **YES** (`DRONE_REP_7c6e`, AEAD share, zero key-reset) | **30** revoked \| **3** rotated | **4 / 4 peers** (`REVOKED_PEER`) | **21** (`active=2 < ka/ks=3` on `DRONE_cd6213cf`, `DRONE_f14bd9b6`) |
 
 ---
 
