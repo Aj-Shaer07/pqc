@@ -86,6 +86,8 @@ Thumbs.db
 # =================================================================
 *.png
 paper/result/*.png
+paper/result/
+plot_final_suite.py
 
 # =================================================================
 # Temporary & Backup Files
